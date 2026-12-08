@@ -150,6 +150,16 @@ public class ExtensionNode<V> implements Node<V> {
     return hashed;
   }
 
+  /** Returns the hash if it was already computed, without computing it. */
+  Optional<Bytes32> cachedHash() {
+    return Optional.ofNullable(hash).map(SoftReference::get);
+  }
+
+  /** Keeps a hash computed elsewhere, so {@link #getHash()} does not compute it again. */
+  void cacheHash(final Bytes32 hashed) {
+    hash = new SoftReference<>(hashed);
+  }
+
   public Node<V> replaceChild(final Node<V> updatedChild) {
     // collapse this extension - if the child is a branch, it will create a new extension
     return updatedChild.replacePath(TrieBytes.concat(path, updatedChild.getPath()));

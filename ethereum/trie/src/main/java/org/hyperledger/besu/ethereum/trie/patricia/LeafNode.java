@@ -146,6 +146,16 @@ public class LeafNode<V> implements Node<V> {
     return hashed;
   }
 
+  /** Returns the hash if it was already computed, without computing it. */
+  Optional<Bytes32> cachedHash() {
+    return Optional.ofNullable(hash).map(SoftReference::get);
+  }
+
+  /** Keeps a hash computed elsewhere, so {@link #getHash()} does not compute it again. */
+  void cacheHash(final Bytes32 hashed) {
+    hash = new SoftReference<>(hashed);
+  }
+
   @Override
   public Node<V> replacePath(final Bytes path) {
     return nodeFactory.createLeaf(path, value);

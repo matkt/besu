@@ -28,6 +28,11 @@ jar {
   }
 }
 
+test {
+  // runs KeccakBatch on the Vector API where the CPU has enough SIMD lanes
+  jvmArgs += ['--add-modules', 'jdk.incubator.vector']
+}
+
 dependencies {
   implementation project(':crypto:algorithms')
   implementation project(':datatypes')

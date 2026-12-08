@@ -28,6 +28,20 @@ tasks.named('compileTestJava', JavaCompile).configure {
   }
 }
 
+// KeccakBatch uses the Vector API, still an incubator module
+tasks.withType(JavaCompile).configureEach {
+  options.compilerArgs += ['--add-modules', 'jdk.incubator.vector', '-Xlint:-incubating']
+}
+
+javadoc {
+  // package-private, and javadoc cannot silence the incubator warning
+  exclude '**/VectorKeccak.java'
+}
+
+test {
+  jvmArgs += ['--add-modules', 'jdk.incubator.vector']
+}
+
 jar {
   archiveBaseName = rootProject.calculateArtifactId(project)
   manifest {

@@ -16,14 +16,22 @@ package org.hyperledger.besu.ethereum.trie.patricia;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import org.hyperledger.besu.crypto.Hash;
 import org.hyperledger.besu.ethereum.trie.KeyValueMerkleStorage;
 import org.hyperledger.besu.ethereum.trie.MerkleStorage;
+import org.hyperledger.besu.ethereum.trie.NodeLoader;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Random;
 import java.util.function.Function;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.apache.tuweni.bytes.Bytes32;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -404,6 +412,66 @@ class ParallelStoredMerklePatriciaTrieTest {
     }
 
     assertThat(parallelTrie.getRootHash()).isEqualTo(sequentialTrie.getRootHash());
+  }
+
+  @Test
+  void shouldStoreEachChangedNodeAtItsLocation() {
+    final Random random = new Random(7);
+    final Map<Bytes, Bytes> values = new HashMap<>();
+    final List<Bytes> keys = new ArrayList<>();
+    final Map<Bytes, Bytes> parallelNodes = new HashMap<>();
+    final Map<Bytes, Bytes> sequentialNodes = new HashMap<>();
+    Bytes32 rootHash = StoredMerklePatriciaTrie.EMPTY_TRIE_NODE_HASH;
+    // levels larger than a hashing task, values small enough to embed some nodes in their parent
+    for (int round = 0; round < 4; round++) {
+      final ParallelStoredMerklePatriciaTrie<Bytes, Bytes> parallel =
+          new ParallelStoredMerklePatriciaTrie<>(
+              byLocation(parallelNodes), rootHash, Function.identity(), Function.identity());
+      final StoredMerklePatriciaTrie<Bytes, Bytes> sequential =
+          new StoredMerklePatriciaTrie<>(
+              byLocation(sequentialNodes), rootHash, Function.identity(), Function.identity());
+      for (int i = 0; i < 2_000; i++) {
+        final int operation = random.nextInt(4);
+        if (operation == 0 && !keys.isEmpty()) {
+          final Bytes key = keys.remove(random.nextInt(keys.size()));
+          values.remove(key);
+          parallel.remove(key);
+          sequential.remove(key);
+        } else {
+          final Bytes key =
+              operation == 1 && !keys.isEmpty()
+                  ? keys.get(random.nextInt(keys.size()))
+                  : Bytes32.random(random);
+          final Bytes value = Bytes.random(1 + random.nextInt(100), random);
+          if (values.put(key, value) == null) {
+            keys.add(key);
+          }
+          parallel.put(key, value);
+          sequential.put(key, value);
+        }
+        if (i == 1_000) {
+          // the commit must still store the nodes this hashes
+          assertThat(parallel.getRootHash()).isEqualTo(sequential.getRootHash());
+        }
+      }
+      parallel.commit((location, hash, node) -> parallelNodes.put(location, node));
+      sequential.commit((location, hash, node) -> sequentialNodes.put(location, node));
+
+      assertThat(parallel.getRootHash()).isEqualTo(sequential.getRootHash());
+      rootHash = parallel.getRootHash();
+      final StoredMerklePatriciaTrie<Bytes, Bytes> reloaded =
+          new StoredMerklePatriciaTrie<>(
+              byLocation(parallelNodes), rootHash, Function.identity(), Function.identity());
+      for (final Map.Entry<Bytes, Bytes> entry : values.entrySet()) {
+        assertThat(reloaded.get(entry.getKey())).contains(entry.getValue());
+      }
+    }
+  }
+
+  // loads a node only from its location, as Bonsai does
+  private static NodeLoader byLocation(final Map<Bytes, Bytes> nodes) {
+    return (location, hash) ->
+        Optional.ofNullable(nodes.get(location)).filter(node -> Hash.keccak256(node).equals(hash));
   }
 
   @Test
