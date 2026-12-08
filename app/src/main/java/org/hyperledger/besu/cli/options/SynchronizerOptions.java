@@ -482,7 +482,7 @@ public class SynchronizerOptions implements CLIOptions<SynchronizerConfiguration
       paramLabel = "<Boolean>",
       arity = "0..1",
       description =
-          "Advance the world state of the blocks backward sync imports at or below the block the consensus client finalized from their block access lists, with their receipts downloaded, instead of executing them. Never applies in FULL sync mode. (default: ${DEFAULT-VALUE})")
+          "Advance the world state of the blocks backward sync imports at or below the block the consensus client finalized from their block access lists, with their receipts downloaded, instead of executing them. (default: ${DEFAULT-VALUE})")
   private Boolean backwardSyncBalApplyEnabled =
       SynchronizerConfiguration.DEFAULT_BACKWARD_SYNC_BAL_APPLY_ENABLED;
 

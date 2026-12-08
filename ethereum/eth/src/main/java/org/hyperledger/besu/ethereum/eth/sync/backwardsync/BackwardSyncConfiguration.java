@@ -14,7 +14,6 @@
  */
 package org.hyperledger.besu.ethereum.eth.sync.backwardsync;
 
-import org.hyperledger.besu.ethereum.eth.sync.SyncMode;
 import org.hyperledger.besu.ethereum.eth.sync.SynchronizerConfiguration;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
 import org.hyperledger.besu.ethereum.worldstate.WorldStateArchive;
@@ -70,7 +69,6 @@ record BackwardSyncConfiguration(
         64L << 20,
         Duration.ofSeconds(30),
         syncConfig.isBackwardSyncBalApplyEnabled()
-            && syncConfig.getSyncMode() != SyncMode.FULL
             && archive instanceof PathBasedWorldStateProvider);
   }
 }
