@@ -22,6 +22,7 @@ import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.rlp.RLPException;
 import org.hyperledger.besu.ethereum.rlp.RLPInput;
 import org.hyperledger.besu.ethereum.trie.MerkleTrie;
+import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.common.PatriciaTrieAccountValue;
 import org.hyperledger.besu.ethereum.trie.forest.storage.ForestWorldStateKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.patricia.StoredMerklePatriciaTrie;
@@ -296,7 +297,15 @@ public class ForestMutableWorldState implements MutableWorldState {
       if (codeHash.equals(Hash.EMPTY)) {
         return Bytes.EMPTY;
       }
-      return worldStateKeyValueStorage.getCode(codeHash).orElse(Bytes.EMPTY);
+      // A code that the storage lacks fails like a missing trie node, it is not an empty code.
+      return worldStateKeyValueStorage
+          .getCode(codeHash)
+          .orElseThrow(
+              () ->
+                  new MerkleTrieException(
+                      "Unable to load code for hash " + codeHash,
+                      Bytes32.wrap(codeHash.getBytes()),
+                      Bytes.EMPTY));
     }
 
     @Override

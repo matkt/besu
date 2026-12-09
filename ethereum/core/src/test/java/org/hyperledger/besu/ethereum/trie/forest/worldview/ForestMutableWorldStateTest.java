@@ -15,6 +15,7 @@
 package org.hyperledger.besu.ethereum.trie.forest.worldview;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hyperledger.besu.ethereum.core.InMemoryKeyValueStorageProvider.createInMemoryWorldState;
 
 import org.hyperledger.besu.datatypes.Address;
@@ -22,6 +23,7 @@ import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.ethereum.storage.keyvalue.WorldStatePreimageKeyValueStorage;
 import org.hyperledger.besu.ethereum.trie.MerkleTrie;
+import org.hyperledger.besu.ethereum.trie.MerkleTrieException;
 import org.hyperledger.besu.ethereum.trie.forest.storage.ForestWorldStateKeyValueStorage;
 import org.hyperledger.besu.evm.account.AccountStorageEntry;
 import org.hyperledger.besu.evm.account.MutableAccount;
@@ -30,6 +32,7 @@ import org.hyperledger.besu.evm.worldstate.WorldState;
 import org.hyperledger.besu.evm.worldstate.WorldState.StreamableAccount;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.storage.KeyValueStorage;
+import org.hyperledger.besu.plugin.services.storage.KeyValueStorageTransaction;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 import org.hyperledger.besu.services.kvstore.InMemoryKeyValueStorage;
 
@@ -240,6 +243,26 @@ class ForestMutableWorldStateTest {
     assertThat(secondAccount).hasSize(1);
     assertThat(secondAccount.getFirst().getAddress())
         .hasValue(accountAIsFirst ? accountB.getAddress() : accountA.getAddress());
+  }
+
+  @Test
+  void codeMissingFromStorageFailsLikeAMissingTrieNode() {
+    final KeyValueStorage storage = new InMemoryKeyValueStorage();
+    final MutableWorldState worldState = createEmpty(new ForestWorldStateKeyValueStorage(storage));
+    final Bytes code = Bytes.fromHexString("0x6001600055");
+    final WorldUpdater updater = worldState.updater();
+    updater.createAccount(ADDRESS).setCode(code);
+    updater.commit();
+    worldState.persist(null);
+    assertThat(worldState.get(ADDRESS).getCode()).isEqualTo(code);
+
+    // The state is still there, but the code is not, as in a witness that lacks it
+    final KeyValueStorageTransaction removal = storage.startTransaction();
+    removal.remove(Hash.hash(code).getBytes().toArrayUnsafe());
+    removal.commit();
+
+    assertThatThrownBy(() -> worldState.get(ADDRESS).getCode())
+        .isInstanceOf(MerkleTrieException.class);
   }
 
   @Test
