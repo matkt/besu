@@ -266,6 +266,31 @@ class ForestMutableWorldStateTest {
   }
 
   @Test
+  void codeWrittenInTheBlockIsReadableByHash() {
+    final KeyValueStorage storage = new InMemoryKeyValueStorage();
+    final MutableWorldState worldState = createEmpty(new ForestWorldStateKeyValueStorage(storage));
+    final Bytes code = Bytes.fromHexString("0x6001600055");
+    final WorldUpdater setup = worldState.updater();
+    setup.createAccount(ADDRESS).setCode(code);
+    setup.commit();
+    worldState.persist(null);
+
+    // ADDRESS keeps its code hash, but the storage no longer has the code
+    final KeyValueStorageTransaction removal = storage.startTransaction();
+    removal.remove(Hash.hash(code).getBytes().toArrayUnsafe());
+    removal.commit();
+    assertThatThrownBy(() -> worldState.get(ADDRESS).getCode())
+        .isInstanceOf(MerkleTrieException.class);
+
+    // the block writes the same code on another account
+    final WorldUpdater updater = worldState.updater();
+    updater.createAccount(Address.fromHexString("0x2")).setCode(code);
+    updater.commit();
+
+    assertThat(worldState.get(ADDRESS).getCode()).isEqualTo(code);
+  }
+
+  @Test
   void commitAndPersist() {
     final KeyValueStorage storage = new InMemoryKeyValueStorage();
     final ForestWorldStateKeyValueStorage kvWorldStateStorage =

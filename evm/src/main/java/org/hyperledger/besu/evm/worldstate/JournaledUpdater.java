@@ -17,6 +17,7 @@ package org.hyperledger.besu.evm.worldstate;
 import org.hyperledger.besu.collections.undo.UndoMap;
 import org.hyperledger.besu.collections.undo.UndoSet;
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
@@ -27,6 +28,8 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Optional;
+
+import org.apache.tuweni.bytes.Bytes;
 
 /**
  * The Journaled updater.
@@ -82,7 +85,12 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
       return wrappedTracker;
     }
     final MutableAccount account = rootWorld.getForMutation(address);
-    return account == null ? null : new UpdateTrackingAccount<>(account);
+    if (account == null) {
+      return null;
+    }
+    final UpdateTrackingAccount<MutableAccount> tracker = new UpdateTrackingAccount<>(account);
+    tracker.setCodeSource(this);
+    return tracker;
   }
 
   @Override
@@ -164,6 +172,17 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
   }
 
   @Override
+  public Optional<Bytes> codeByHash(final Hash codeHash) {
+    for (final JournaledAccount account : accounts.values()) {
+      final Bytes written = account.writtenCode();
+      if (written != null && account.getCodeHash().equals(codeHash)) {
+        return Optional.of(written);
+      }
+    }
+    return rootWorld.codeByHash(codeHash);
+  }
+
+  @Override
   public MutableAccount getAccount(final Address address) {
     // We may have updated it already, so check that first.
     final JournaledAccount existing = accounts.get(address);
@@ -180,6 +199,7 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
       return null;
     } else {
       var newAccount = new JournaledAccount(origin);
+      newAccount.setCodeSource(this);
       accounts.put(address, newAccount);
       return newAccount;
     }

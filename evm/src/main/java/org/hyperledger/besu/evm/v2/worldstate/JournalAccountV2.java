@@ -27,6 +27,7 @@ import org.hyperledger.besu.evm.internal.CodeCache;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Optional;
 import java.util.TreeMap;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -189,7 +190,25 @@ public final class JournalAccountV2 implements MutableAccount {
     if (code != null) {
       return code.getBytes();
     }
-    return parentAccount == null ? Bytes.EMPTY : parentAccount.getCode();
+    final Account parent = parentAccount;
+    if (parent == null) {
+      return Bytes.EMPTY;
+    }
+    return parent
+        .getCodeIfAvailable()
+        .or(() -> journal.codeByHash(parent.getCodeHash()))
+        .orElseGet(parent::getCode);
+  }
+
+  @Override
+  public Optional<Bytes> getCodeIfAvailable() {
+    if (code != null) {
+      return Optional.of(code.getBytes());
+    }
+    final Account parent = parentAccount;
+    return parent == null
+        ? Optional.of(Bytes.EMPTY)
+        : parent.getCodeIfAvailable().or(() -> journal.codeByHash(parent.getCodeHash()));
   }
 
   @Override
@@ -212,7 +231,17 @@ public final class JournalAccountV2 implements MutableAccount {
   public Code getOrCreateCachedCode() {
     final Code updatedCode = code;
     if (updatedCode == null) {
-      return parentAccount == null ? Code.EMPTY_CODE : parentAccount.getOrCreateCachedCode();
+      if (parentAccount == null) {
+        return Code.EMPTY_CODE;
+      }
+      if (parentAccount.getCodeCache() != null) {
+        return parentAccount.getOrCreateCachedCode();
+      }
+      // the code may be one that only this journal has written
+      final Bytes parentCode = getCode();
+      return parentCode.isEmpty()
+          ? Code.EMPTY_CODE
+          : new Code(parentCode, parentAccount.getCodeHash());
     }
     final CodeCache codeCache = getCodeCache();
     if (codeCache == null || updatedCode.getSize() == 0) {

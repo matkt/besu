@@ -28,6 +28,7 @@ import org.hyperledger.besu.evm.account.MutableAccount;
 
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Optional;
 import java.util.TreeMap;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -63,6 +64,9 @@ public class JournaledAccount implements MutableAccount, Undoable {
   private final UndoScalar<Boolean> storageWasCleared;
 
   boolean immutable;
+
+  // where a code the wrapped account lacks is found by its hash
+  @Nullable private WorldView codeSource;
 
   /**
    * Instantiates a new Update tracking account.
@@ -106,6 +110,7 @@ public class JournaledAccount implements MutableAccount, Undoable {
       this.balance = that.balance;
 
       this.code = that.code;
+      this.codeSource = that.codeSource;
       this.codeHash = that.codeHash;
 
       this.deleted = that.deleted;
@@ -228,9 +233,34 @@ public class JournaledAccount implements MutableAccount, Undoable {
   public Bytes getCode() {
     Bytes currentCode = code.get();
     if (currentCode == null) {
-      currentCode = account == null ? Bytes.EMPTY : account.getCode();
+      currentCode =
+          account == null
+              ? Bytes.EMPTY
+              : account.getCodeIfAvailable().or(this::codeFromSource).orElseGet(account::getCode);
     }
     return currentCode;
+  }
+
+  @Override
+  public Optional<Bytes> getCodeIfAvailable() {
+    final Bytes currentCode = code.get();
+    if (currentCode != null || account == null) {
+      return Optional.of(currentCode == null ? Bytes.EMPTY : currentCode);
+    }
+    return account.getCodeIfAvailable().or(this::codeFromSource);
+  }
+
+  void setCodeSource(final WorldView codeSource) {
+    this.codeSource = codeSource;
+  }
+
+  /** The code this account sets, or null if it does not set one. */
+  @Nullable Bytes writtenCode() {
+    return code.get();
+  }
+
+  private Optional<Bytes> codeFromSource() {
+    return codeSource == null ? Optional.empty() : codeSource.codeByHash(codeHash.get());
   }
 
   @Override

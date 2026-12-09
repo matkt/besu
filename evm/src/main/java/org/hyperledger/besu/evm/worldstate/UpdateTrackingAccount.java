@@ -28,6 +28,7 @@ import org.hyperledger.besu.evm.internal.CodeCache;
 
 import java.util.Map;
 import java.util.NavigableMap;
+import java.util.Optional;
 import java.util.TreeMap;
 
 import org.apache.tuweni.bytes.Bytes;
@@ -60,6 +61,8 @@ public class UpdateTrackingAccount<A extends Account> implements MutableAccount 
 
   private final Hash oldCodeHash;
   @Nullable private Code oldCode;
+  // where a code the base account lacks is found by its hash
+  @Nullable private WorldView codeSource;
   @Nullable private Code updatedCode; // Null if the underlying code has not been updated.
 
   // Only contains updated storage entries, but may contain entry with a value of 0 to signify
@@ -257,21 +260,54 @@ public class UpdateTrackingAccount<A extends Account> implements MutableAccount 
     return updatedCode;
   }
 
+  void setCodeSource(final WorldView codeSource) {
+    this.codeSource = codeSource;
+  }
+
+  @Override
+  public Optional<Bytes> getCodeIfAvailable() {
+    if (updatedCode != null) {
+      return Optional.of(updatedCode.getBytes());
+    }
+    return findOldCode(null).map(Code::getBytes);
+  }
+
   private Code resolveOldCode() {
+    // a code that no source has fails in the base account, as a missing code does there
+    return findOldCode(null)
+        .orElseGet(
+            () -> {
+              final Bytes code = account.getCode();
+              return code.isEmpty() ? Code.EMPTY_CODE : new Code(code, oldCodeHash);
+            });
+  }
+
+  private Optional<Code> findOldCode(@Nullable final WorldView inheritedSource) {
     if (oldCode != null) {
-      return oldCode;
+      return Optional.of(oldCode);
     }
+    // the innermost source sees the most writes and falls back to the outer ones
+    final WorldView source = inheritedSource != null ? inheritedSource : codeSource;
+    final Optional<Code> found;
     if (account == null) {
-      oldCode = Code.EMPTY_CODE;
+      found = Optional.of(Code.EMPTY_CODE);
     } else if (account instanceof UpdateTrackingAccount<?> parentTracker) {
-      oldCode = parentTracker.resolveOldCode();
+      found = parentTracker.findOldCode(source);
     } else if (codeCache != null) {
-      oldCode = account.getOrCreateCachedCode();
+      found = Optional.of(account.getOrCreateCachedCode());
     } else {
-      final Bytes code = account.getCode();
-      oldCode = code.isEmpty() ? Code.EMPTY_CODE : new Code(code, oldCodeHash);
+      found =
+          account
+              .getCodeIfAvailable()
+              .or(() -> source == null ? Optional.empty() : source.codeByHash(oldCodeHash))
+              .map(code -> code.isEmpty() ? Code.EMPTY_CODE : new Code(code, oldCodeHash));
     }
-    return oldCode;
+    // a code found by an inner layer's source may be reverted there, so only the layer's own is
+    // kept
+    if (inheritedSource == null) {
+      found.ifPresent(code -> oldCode = code);
+    }
+    return found;
   }
 
   private Code currentCode() {

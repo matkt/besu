@@ -15,6 +15,7 @@
 package org.hyperledger.besu.evm.worldstate;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
@@ -27,6 +28,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+
+import org.apache.tuweni.bytes.Bytes;
 
 /**
  * An abstract implementation of a {@link WorldUpdater} that buffers update over the {@link
@@ -80,6 +83,7 @@ public abstract class AbstractWorldUpdater<W extends WorldView, A extends Accoun
    */
   protected UpdateTrackingAccount<A> track(final UpdateTrackingAccount<A> account) {
     final Address address = account.getAddress();
+    account.setCodeSource(this);
     updatedAccounts.put(address, account);
     deletedAccounts.remove(address);
     return account;
@@ -104,6 +108,16 @@ public abstract class AbstractWorldUpdater<W extends WorldView, A extends Accoun
       return null;
     }
     return getForMutation(address);
+  }
+
+  @Override
+  public Optional<Bytes> codeByHash(final Hash codeHash) {
+    for (final UpdateTrackingAccount<A> account : updatedAccounts.values()) {
+      if (account.codeWasUpdated() && account.getCodeHash().equals(codeHash)) {
+        return Optional.of(account.getCode());
+      }
+    }
+    return world.codeByHash(codeHash);
   }
 
   @Override

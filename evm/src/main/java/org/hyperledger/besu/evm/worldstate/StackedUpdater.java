@@ -57,7 +57,12 @@ public class StackedUpdater<W extends WorldView, A extends Account>
     // We will recognize this case in commit below and use that tracker "pay back" our
     // allocation, so this isn't lost.
     final A account = wrappedWorldView().getForMutation(address);
-    return account == null ? null : new UpdateTrackingAccount<>(account);
+    if (account == null) {
+      return null;
+    }
+    final UpdateTrackingAccount<A> tracker = new UpdateTrackingAccount<>(account);
+    tracker.setCodeSource(this);
+    return tracker;
   }
 
   @SuppressWarnings("MixedMutabilityReturnType")
@@ -102,6 +107,7 @@ public class StackedUpdater<W extends WorldView, A extends Account>
           // Brand new account, create our own version
           existing = new UpdateTrackingAccount<>(update.getAddress());
         }
+        existing.setCodeSource(wrapped);
         wrapped.updatedAccounts.put(existing.getAddress(), existing);
       }
       existing.setNonce(update.getNonce());

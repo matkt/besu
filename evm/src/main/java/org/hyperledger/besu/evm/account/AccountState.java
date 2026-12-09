@@ -19,6 +19,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.Code;
 
 import java.util.NavigableMap;
+import java.util.Optional;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -74,6 +75,16 @@ public interface AccountState {
    * @return the account code (which can be empty).
    */
   Bytes getCode();
+
+  /**
+   * The code, or empty when this account cannot supply it, as a stateless witness without that
+   * code.
+   *
+   * @return the code, or empty if it is not available here
+   */
+  default Optional<Bytes> getCodeIfAvailable() {
+    return Optional.of(getCode());
+  }
 
   /**
    * The EVM bytecode associated with this account, wrapped in a {@link Code} object.

@@ -15,7 +15,12 @@
 package org.hyperledger.besu.evm.worldstate;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.evm.account.Account;
+
+import java.util.Optional;
+
+import org.apache.tuweni.bytes.Bytes;
 
 /** Generic interface for a view over the accounts of the world state. */
 public interface WorldView {
@@ -30,4 +35,14 @@ public interface WorldView {
    *     such account.
    */
   Account get(Address address);
+
+  /**
+   * A code written in this world and not yet in the storage below it, found by its hash.
+   *
+   * @param codeHash the hash of the code
+   * @return the code, or empty if this world did not write it
+   */
+  default Optional<Bytes> codeByHash(final Hash codeHash) {
+    return Optional.empty();
+  }
 }

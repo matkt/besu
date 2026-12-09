@@ -15,6 +15,7 @@
 package org.hyperledger.besu.evm.v2.worldstate;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
@@ -24,6 +25,7 @@ import java.util.Collection;
 import java.util.Optional;
 
 import com.google.common.annotations.VisibleForTesting;
+import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.jspecify.annotations.Nullable;
 
@@ -69,6 +71,11 @@ public final class JournaledWorldUpdaterV2 implements WorldUpdater {
   public Account get(final Address address) {
     final JournalAccountV2 account = journal.lookup(address);
     return account.exists ? account : null;
+  }
+
+  @Override
+  public Optional<Bytes> codeByHash(final Hash codeHash) {
+    return journal.codeByHash(codeHash);
   }
 
   @Override

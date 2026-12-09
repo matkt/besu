@@ -15,6 +15,7 @@
 package org.hyperledger.besu.evm.v2.worldstate;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.account.Account;
@@ -26,8 +27,10 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
+import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
 import org.jspecify.annotations.Nullable;
@@ -117,6 +120,17 @@ final class TransactionJournalV2 {
     lastAddress = address;
     lastAccount = account;
     return account;
+  }
+
+  /** A code written in this journal, else one the parent holds, found by its hash. */
+  Optional<Bytes> codeByHash(final Hash codeHash) {
+    for (final JournalAccountV2 account : accounts.values()) {
+      final Code written = account.code;
+      if (written != null && written.getSize() > 0 && written.getCodeHash().equals(codeHash)) {
+        return Optional.of(written.getBytes());
+      }
+    }
+    return parent.codeByHash(codeHash);
   }
 
   private JournalAccountV2 load(final Address address) {

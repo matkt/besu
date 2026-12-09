@@ -63,6 +63,8 @@ public class ForestMutableWorldState implements MutableWorldState {
   private final MerkleTrie<Bytes32, Bytes> accountStateTrie;
   private final Map<Address, MerkleTrie<Bytes32, Bytes>> updatedStorageTries = new HashMap<>();
   private final Map<Address, Bytes> updatedAccountCode = new HashMap<>();
+  // the codes written in the block by hash, whichever account holds them
+  private final Map<Hash, Bytes> updatedCodeByHash = new HashMap<>();
   private final Map<Bytes32, UInt256> newStorageKeyPreimages = new HashMap<>();
   private final Map<Bytes32, Address> newAccountKeyPreimages = new HashMap<>();
 
@@ -190,6 +192,11 @@ public class ForestMutableWorldState implements MutableWorldState {
     committer.compute(this, blockHeader, null);
   }
 
+  @Override
+  public Optional<Bytes> codeByHash(final Hash codeHash) {
+    return Optional.ofNullable(updatedCodeByHash.get(codeHash));
+  }
+
   public Hash applyAndComputeRoot() {
     final ForestWorldStateKeyValueStorage.Updater forestUpdater =
         worldStateKeyValueStorage.updater();
@@ -209,6 +216,7 @@ public class ForestMutableWorldState implements MutableWorldState {
 
     updatedStorageTries.clear();
     updatedAccountCode.clear();
+    updatedCodeByHash.clear();
     newStorageKeyPreimages.clear();
 
     preimageUpdater.commit();
@@ -288,24 +296,32 @@ public class ForestMutableWorldState implements MutableWorldState {
 
     @Override
     public Bytes getCode() {
+      // A code that the storage lacks fails like a missing trie node, it is not an empty code.
+      return getCodeIfAvailable()
+          .orElseThrow(
+              () -> {
+                final Hash codeHash = getCodeHash();
+                return new MerkleTrieException(
+                    "Unable to load code for hash " + codeHash,
+                    Bytes32.wrap(codeHash.getBytes()),
+                    Bytes.EMPTY);
+              });
+    }
+
+    @Override
+    public Optional<Bytes> getCodeIfAvailable() {
       final Bytes updatedCode = updatedAccountCode.get(address);
       if (updatedCode != null) {
-        return updatedCode;
+        return Optional.of(updatedCode);
       }
       // No code is common, save the KV-store lookup.
       final Hash codeHash = getCodeHash();
       if (codeHash.equals(Hash.EMPTY)) {
-        return Bytes.EMPTY;
+        return Optional.of(Bytes.EMPTY);
       }
-      // A code that the storage lacks fails like a missing trie node, it is not an empty code.
       return worldStateKeyValueStorage
           .getCode(codeHash)
-          .orElseThrow(
-              () ->
-                  new MerkleTrieException(
-                      "Unable to load code for hash " + codeHash,
-                      Bytes32.wrap(codeHash.getBytes()),
-                      Bytes.EMPTY));
+          .or(() -> Optional.ofNullable(updatedCodeByHash.get(codeHash)));
     }
 
     @Override
@@ -413,6 +429,7 @@ public class ForestMutableWorldState implements MutableWorldState {
         if (updated.codeWasUpdated()) {
           codeHash = Hash.hash(updated.getCode());
           wrapped.updatedAccountCode.put(updated.getAddress(), updated.getCode());
+          wrapped.updatedCodeByHash.put(codeHash, updated.getCode());
         }
         // ...and storage in the account trie first.
         final boolean freshState = origin == null || updated.getStorageWasCleared();
