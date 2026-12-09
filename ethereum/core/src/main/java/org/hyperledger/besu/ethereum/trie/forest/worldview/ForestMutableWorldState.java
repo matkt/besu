@@ -409,11 +409,14 @@ public class ForestMutableWorldState implements MutableWorldState {
     public void revert() {
       getDeletedAccounts().clear();
       getUpdatedAccounts().clear();
+      getWrittenCodes().clear();
     }
 
     @Override
     public void commit() {
       final ForestMutableWorldState wrapped = wrappedWorldView();
+
+      wrapped.updatedCodeByHash.putAll(getWrittenCodes());
 
       for (final Address address : getDeletedAccounts()) {
         final Hash addressHash = address.addressHash();
@@ -429,7 +432,6 @@ public class ForestMutableWorldState implements MutableWorldState {
         if (updated.codeWasUpdated()) {
           codeHash = Hash.hash(updated.getCode());
           wrapped.updatedAccountCode.put(updated.getAddress(), updated.getCode());
-          wrapped.updatedCodeByHash.put(codeHash, updated.getCode());
         }
         // ...and storage in the account trie first.
         final boolean freshState = origin == null || updated.getStorageWasCleared();

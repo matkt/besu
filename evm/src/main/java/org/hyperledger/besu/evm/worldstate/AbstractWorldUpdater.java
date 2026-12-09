@@ -51,6 +51,8 @@ public abstract class AbstractWorldUpdater<W extends WorldView, A extends Accoun
   /** The Updated accounts. */
   protected Map<Address, UpdateTrackingAccount<A>> updatedAccounts = new ConcurrentHashMap<>();
 
+  private final Map<Hash, Bytes> writtenCodes = new ConcurrentHashMap<>();
+
   /** The Deleted accounts. */
   protected Set<Address> deletedAccounts = Collections.synchronizedSet(new HashSet<>(Address.SIZE));
 
@@ -83,7 +85,7 @@ public abstract class AbstractWorldUpdater<W extends WorldView, A extends Accoun
    */
   protected UpdateTrackingAccount<A> track(final UpdateTrackingAccount<A> account) {
     final Address address = account.getAddress();
-    account.setCodeSource(this);
+    account.setOwner(this);
     updatedAccounts.put(address, account);
     deletedAccounts.remove(address);
     return account;
@@ -112,12 +114,22 @@ public abstract class AbstractWorldUpdater<W extends WorldView, A extends Accoun
 
   @Override
   public Optional<Bytes> codeByHash(final Hash codeHash) {
-    for (final UpdateTrackingAccount<A> account : updatedAccounts.values()) {
-      if (account.codeWasUpdated() && account.getCodeHash().equals(codeHash)) {
-        return Optional.of(account.getCode());
-      }
-    }
-    return world.codeByHash(codeHash);
+    final Bytes written = writtenCodes.get(codeHash);
+    return written != null ? Optional.of(written) : world.codeByHash(codeHash);
+  }
+
+  @Override
+  public void recordWrittenCode(final Hash codeHash, final Bytes code) {
+    writtenCodes.put(codeHash, code);
+  }
+
+  /**
+   * The codes written in this updater, by hash.
+   *
+   * @return the written codes
+   */
+  protected Map<Hash, Bytes> getWrittenCodes() {
+    return writtenCodes;
   }
 
   @Override
@@ -222,6 +234,7 @@ public abstract class AbstractWorldUpdater<W extends WorldView, A extends Accoun
   /** Reset. */
   protected void reset() {
     updatedAccounts.clear();
+    writtenCodes.clear();
     deletedAccounts.clear();
   }
 }

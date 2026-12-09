@@ -291,6 +291,31 @@ class ForestMutableWorldStateTest {
   }
 
   @Test
+  void codeSetThenClearedInTheBlockIsReadableByHash() {
+    final KeyValueStorage storage = new InMemoryKeyValueStorage();
+    final MutableWorldState worldState = createEmpty(new ForestWorldStateKeyValueStorage(storage));
+    final Bytes code = Bytes.fromHexString("0x6001600055");
+    final WorldUpdater setup = worldState.updater();
+    setup.createAccount(ADDRESS).setCode(code);
+    setup.commit();
+    worldState.persist(null);
+
+    // ADDRESS keeps its code hash, but the storage no longer has the code
+    final KeyValueStorageTransaction removal = storage.startTransaction();
+    removal.remove(Hash.hash(code).getBytes().toArrayUnsafe());
+    removal.commit();
+
+    // the block sets the same code on another account and clears it in the same transaction
+    final WorldUpdater updater = worldState.updater();
+    final MutableAccount other = updater.createAccount(Address.fromHexString("0x2"));
+    other.setCode(code);
+    other.setCode(Bytes.EMPTY);
+    updater.commit();
+
+    assertThat(worldState.get(ADDRESS).getCode()).isEqualTo(code);
+  }
+
+  @Test
   void commitAndPersist() {
     final KeyValueStorage storage = new InMemoryKeyValueStorage();
     final ForestWorldStateKeyValueStorage kvWorldStateStorage =

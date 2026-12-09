@@ -61,7 +61,7 @@ public class StackedUpdater<W extends WorldView, A extends Account>
       return null;
     }
     final UpdateTrackingAccount<A> tracker = new UpdateTrackingAccount<>(account);
-    tracker.setCodeSource(this);
+    tracker.setOwner(this);
     return tracker;
   }
 
@@ -83,6 +83,7 @@ public class StackedUpdater<W extends WorldView, A extends Account>
   public void revert() {
     getDeletedAccounts().clear();
     getUpdatedAccounts().clear();
+    getWrittenCodes().clear();
   }
 
   @Override
@@ -94,6 +95,7 @@ public class StackedUpdater<W extends WorldView, A extends Account>
     getDeletedAccounts().forEach(wrapped.updatedAccounts::remove);
     getUpdatedAccounts().forEach(a -> wrapped.deletedAccounts.remove(a.getAddress()));
 
+    getWrittenCodes().forEach(wrapped::recordWrittenCode);
     // Then push our deletes and updates to the stacked ones.
     wrapped.deletedAccounts.addAll(getDeletedAccounts());
 
@@ -107,7 +109,7 @@ public class StackedUpdater<W extends WorldView, A extends Account>
           // Brand new account, create our own version
           existing = new UpdateTrackingAccount<>(update.getAddress());
         }
-        existing.setCodeSource(wrapped);
+        existing.setOwner(wrapped);
         wrapped.updatedAccounts.put(existing.getAddress(), existing);
       }
       existing.setNonce(update.getNonce());

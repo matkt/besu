@@ -44,6 +44,7 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
   final AbstractWorldUpdater<W, ? extends MutableAccount> rootWorld;
   final UndoMap<Address, JournaledAccount> accounts;
   final UndoSet<Address> deleted;
+  final UndoMap<Hash, Bytes> writtenCodes;
   final long undoMark;
 
   /**
@@ -61,10 +62,12 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
       JournaledUpdater<W> journaledUpdater = (JournaledUpdater<W>) world;
       accounts = journaledUpdater.accounts;
       deleted = journaledUpdater.deleted;
+      writtenCodes = journaledUpdater.writtenCodes;
       rootWorld = journaledUpdater.rootWorld;
     } else if (world instanceof AbstractWorldUpdater<?, ?>) {
       accounts = new UndoMap<>(new HashMap<>());
       deleted = UndoSet.of(new HashSet<>());
+      writtenCodes = new UndoMap<>(new HashMap<>());
       rootWorld = (AbstractWorldUpdater<W, ? extends MutableAccount>) world;
     } else {
       throw new IllegalArgumentException(
@@ -89,7 +92,7 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
       return null;
     }
     final UpdateTrackingAccount<MutableAccount> tracker = new UpdateTrackingAccount<>(account);
-    tracker.setCodeSource(this);
+    tracker.setOwner(this);
     return tracker;
   }
 
@@ -111,6 +114,7 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
     accounts.undo(undoMark);
     accounts.values().forEach(a -> a.undo(undoMark));
     deleted.undo(undoMark);
+    writtenCodes.undo(undoMark);
   }
 
   @Override
@@ -130,6 +134,7 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
         account.commit();
       }
       deleted.forEach(parentWorld::deleteAccount);
+      writtenCodes.forEach(parentWorld::recordWrittenCode);
     }
   }
 
@@ -163,6 +168,7 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
   public MutableAccount createAccount(final Address address, final long nonce, final Wei balance) {
     // only the journal holds the new account until the commit, so a revert can drop it
     final JournaledAccount journaledAccount = new JournaledAccount(address);
+    journaledAccount.setOwner(this);
     journaledAccount.setNonce(nonce);
     journaledAccount.setBalance(balance);
     accounts.put(address, journaledAccount);
@@ -173,13 +179,13 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
 
   @Override
   public Optional<Bytes> codeByHash(final Hash codeHash) {
-    for (final JournaledAccount account : accounts.values()) {
-      final Bytes written = account.writtenCode();
-      if (written != null && account.getCodeHash().equals(codeHash)) {
-        return Optional.of(written);
-      }
-    }
-    return rootWorld.codeByHash(codeHash);
+    final Bytes written = writtenCodes.get(codeHash);
+    return written != null ? Optional.of(written) : rootWorld.codeByHash(codeHash);
+  }
+
+  @Override
+  public void recordWrittenCode(final Hash codeHash, final Bytes code) {
+    writtenCodes.put(codeHash, code);
   }
 
   @Override
@@ -199,7 +205,7 @@ public class JournaledUpdater<W extends WorldView> implements WorldUpdater {
       return null;
     } else {
       var newAccount = new JournaledAccount(origin);
-      newAccount.setCodeSource(this);
+      newAccount.setOwner(this);
       accounts.put(address, newAccount);
       return newAccount;
     }

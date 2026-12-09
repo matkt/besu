@@ -15,6 +15,7 @@
 package org.hyperledger.besu.evm.worldstate;
 
 import org.hyperledger.besu.datatypes.Address;
+import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
@@ -23,6 +24,8 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Optional;
+
+import org.apache.tuweni.bytes.Bytes;
 
 /**
  * An object that buffers updates made over a particular {@link WorldView}.
@@ -150,6 +153,17 @@ public interface WorldUpdater extends MutableWorldView {
   default void clearAccountsThatAreEmpty() {
     new ArrayList<>(getTouchedAccounts())
         .stream().filter(Account::isEmpty).forEach(a -> deleteAccount(a.getAddress()));
+  }
+
+  /**
+   * Learns a non-empty code written below this updater, which stays readable by its hash until the
+   * updater is reverted, even once no account holds it.
+   *
+   * @param codeHash the hash of the code
+   * @param code the code
+   */
+  default void recordWrittenCode(final Hash codeHash, final Bytes code) {
+    // default is to ignore
   }
 
   /** Mark transaction boundary. */

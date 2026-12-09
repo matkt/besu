@@ -140,6 +140,74 @@ class CodeByHashTest {
     assertThat(transaction.get(HOLDER).getCode()).isEqualTo(CODE);
   }
 
+  @Test
+  void stackedUpdaterReadsACodeSetThenClearedInTheSameFrame() {
+    final StackedUpdater<WorldView, MutableAccount> transaction =
+        new StackedUpdater<>(root, EvmConfiguration.DEFAULT);
+
+    final WorldUpdater reverted = transaction.updater();
+    setThenClear(reverted.createAccount(WRITER));
+    assertThat(reverted.getAccount(HOLDER).getCode()).isEqualTo(CODE);
+    reverted.revert();
+    assertThatThrownBy(() -> transaction.getAccount(HOLDER).getCode())
+        .isInstanceOf(IllegalStateException.class);
+
+    final WorldUpdater committed = transaction.updater();
+    setThenClear(committed.createAccount(WRITER));
+    committed.commit();
+    assertThat(transaction.getAccount(HOLDER).getCode()).isEqualTo(CODE);
+  }
+
+  @Test
+  void journaledUpdaterReadsACodeSetThenClearedInTheSameFrame() {
+    final WorldUpdater transaction = new JournaledUpdater<>(root, EvmConfiguration.DEFAULT);
+
+    final WorldUpdater reverted = transaction.updater();
+    setThenClear(reverted.createAccount(WRITER));
+    assertThat(reverted.getAccount(HOLDER).getCode()).isEqualTo(CODE);
+    reverted.revert();
+    assertThatThrownBy(() -> transaction.getAccount(HOLDER).getCode())
+        .isInstanceOf(IllegalStateException.class);
+
+    final WorldUpdater committed = transaction.updater();
+    setThenClear(committed.createAccount(WRITER));
+    committed.commit();
+    assertThat(transaction.getAccount(HOLDER).getCode()).isEqualTo(CODE);
+  }
+
+  @Test
+  void journalV2ReadsACodeSetThenClearedInTheSameFrame() {
+    final JournaledWorldUpdaterV2 transaction = new JournaledWorldUpdaterV2(root);
+
+    final WorldUpdater reverted = transaction.updater();
+    setThenClear(reverted.createAccount(WRITER, 1, Wei.ZERO));
+    assertThat(reverted.get(HOLDER).getCode()).isEqualTo(CODE);
+    reverted.revert();
+    assertThatThrownBy(() -> transaction.get(HOLDER).getCode())
+        .isInstanceOf(IllegalStateException.class);
+
+    final WorldUpdater committed = transaction.updater();
+    setThenClear(committed.createAccount(WRITER, 1, Wei.ZERO));
+    committed.commit();
+    assertThat(transaction.get(HOLDER).getCode()).isEqualTo(CODE);
+  }
+
+  @Test
+  void journalV2PassesACodeSetThenClearedToItsParentOnCommit() {
+    final StackedUpdater<WorldView, MutableAccount> parent =
+        new StackedUpdater<>(root, EvmConfiguration.DEFAULT);
+    final JournaledWorldUpdaterV2 transaction = new JournaledWorldUpdaterV2(parent);
+    setThenClear(transaction.createAccount(WRITER, 1, Wei.ZERO));
+    transaction.commit();
+
+    assertThat(parent.getAccount(HOLDER).getCode()).isEqualTo(CODE);
+  }
+
+  private static void setThenClear(final MutableAccount account) {
+    account.setCode(CODE);
+    account.setCode(Bytes.EMPTY);
+  }
+
   /** An account whose code hash is known but whose code is not, as a witness without it. */
   private static final class AccountWithoutCode extends SimpleAccount {
     AccountWithoutCode(final Address address) {

@@ -61,8 +61,9 @@ public class UpdateTrackingAccount<A extends Account> implements MutableAccount 
 
   private final Hash oldCodeHash;
   @Nullable private Code oldCode;
-  // where a code the base account lacks is found by its hash
-  @Nullable private WorldView codeSource;
+  // the updater this account belongs to: it learns the codes set here and finds the ones the base
+  // account lacks
+  @Nullable private WorldUpdater owner;
   @Nullable private Code updatedCode; // Null if the underlying code has not been updated.
 
   // Only contains updated storage entries, but may contain entry with a value of 0 to signify
@@ -237,6 +238,9 @@ public class UpdateTrackingAccount<A extends Account> implements MutableAccount 
       this.updatedCode = null;
     } else {
       this.updatedCode = code.isEmpty() ? Code.EMPTY_CODE : new Code(code);
+      if (owner != null && updatedCode.getSize() > 0) {
+        owner.recordWrittenCode(updatedCode.getCodeHash(), code);
+      }
     }
   }
 
@@ -260,8 +264,8 @@ public class UpdateTrackingAccount<A extends Account> implements MutableAccount 
     return updatedCode;
   }
 
-  void setCodeSource(final WorldView codeSource) {
-    this.codeSource = codeSource;
+  void setOwner(final WorldUpdater owner) {
+    this.owner = owner;
   }
 
   @Override
@@ -287,7 +291,7 @@ public class UpdateTrackingAccount<A extends Account> implements MutableAccount 
       return Optional.of(oldCode);
     }
     // the innermost source sees the most writes and falls back to the outer ones
-    final WorldView source = inheritedSource != null ? inheritedSource : codeSource;
+    final WorldView source = inheritedSource != null ? inheritedSource : owner;
     final Optional<Code> found;
     if (account == null) {
       found = Optional.of(Code.EMPTY_CODE);

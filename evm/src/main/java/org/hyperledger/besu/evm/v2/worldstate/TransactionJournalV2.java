@@ -52,6 +52,8 @@ final class TransactionJournalV2 {
     BALANCE_CHANGED,
     // the undo restores the account's code
     CODE_CHANGED,
+    // the undo forgets the code written under the hash
+    CODE_WRITTEN,
     // the undo restores the slot's value, its storage epoch, written flag and previous entry
     SLOT_CHANGED,
     // the undo restores the account's storage epoch and whether its storage was cleared
@@ -72,6 +74,8 @@ final class TransactionJournalV2 {
 
   private final WorldUpdater parent;
   private final HashMap<Address, JournalAccountV2> accounts = new HashMap<>();
+  // the non-empty codes written in this transaction, by hash, even those no account holds any more
+  private final HashMap<Hash, Bytes> writtenCodes = new HashMap<>();
   // SLOAD, SSTORE and SELFBALANCE reuse their frame's Address instance
   @Nullable private Address lastAddress;
   @Nullable private JournalAccountV2 lastAccount;
@@ -124,13 +128,14 @@ final class TransactionJournalV2 {
 
   /** A code written in this journal, else one the parent holds, found by its hash. */
   Optional<Bytes> codeByHash(final Hash codeHash) {
-    for (final JournalAccountV2 account : accounts.values()) {
-      final Code written = account.code;
-      if (written != null && written.getSize() > 0 && written.getCodeHash().equals(codeHash)) {
-        return Optional.of(written.getBytes());
-      }
+    final Bytes written = writtenCodes.get(codeHash);
+    return written != null ? Optional.of(written) : parent.codeByHash(codeHash);
+  }
+
+  void recordCode(final Hash codeHash, final Bytes code) {
+    if (writtenCodes.putIfAbsent(codeHash, code) == null) {
+      append(UndoKind.CODE_WRITTEN, codeHash, null, 0);
     }
-    return parent.codeByHash(codeHash);
   }
 
   private JournalAccountV2 load(final Address address) {
@@ -273,6 +278,7 @@ final class TransactionJournalV2 {
         case NONCE_CHANGED -> ((JournalAccountV2) targets[i]).nonce = oldLongs[i];
         case BALANCE_CHANGED -> ((JournalAccountV2) targets[i]).balance = (Wei) old;
         case CODE_CHANGED -> ((JournalAccountV2) targets[i]).code = (Code) old;
+        case CODE_WRITTEN -> writtenCodes.remove((Hash) targets[i]);
         case SLOT_CHANGED -> {
           final JournalAccountV2.Slot slot = (JournalAccountV2.Slot) targets[i];
           final SlotState state = (SlotState) old;
@@ -333,6 +339,7 @@ final class TransactionJournalV2 {
    * the parent ends up with the same tracked accounts, deletions and storage writes.
    */
   void commitToParent() {
+    writtenCodes.forEach(parent::recordWrittenCode);
     for (final JournalAccountV2 account : accounts.values()) {
       if (account.deletedAt >= 0) {
         parent.deleteAccount(account.getAddress());

@@ -65,8 +65,8 @@ public class JournaledAccount implements MutableAccount, Undoable {
 
   boolean immutable;
 
-  // where a code the wrapped account lacks is found by its hash
-  @Nullable private WorldView codeSource;
+  // the updater that learns the codes set here and finds the ones the wrapped account lacks
+  @Nullable private WorldUpdater owner;
 
   /**
    * Instantiates a new Update tracking account.
@@ -110,7 +110,7 @@ public class JournaledAccount implements MutableAccount, Undoable {
       this.balance = that.balance;
 
       this.code = that.code;
-      this.codeSource = that.codeSource;
+      this.owner = that.owner;
       this.codeHash = that.codeHash;
 
       this.deleted = that.deleted;
@@ -250,17 +250,12 @@ public class JournaledAccount implements MutableAccount, Undoable {
     return account.getCodeIfAvailable().or(this::codeFromSource);
   }
 
-  void setCodeSource(final WorldView codeSource) {
-    this.codeSource = codeSource;
-  }
-
-  /** The code this account sets, or null if it does not set one. */
-  @Nullable Bytes writtenCode() {
-    return code.get();
+  void setOwner(final WorldUpdater owner) {
+    this.owner = owner;
   }
 
   private Optional<Bytes> codeFromSource() {
-    return codeSource == null ? Optional.empty() : codeSource.codeByHash(codeHash.get());
+    return owner == null ? Optional.empty() : owner.codeByHash(codeHash.get());
   }
 
   @Override
@@ -295,6 +290,9 @@ public class JournaledAccount implements MutableAccount, Undoable {
       throw new ModificationNotAllowedException();
     }
     final Hash newCodeHash = code == null ? Hash.EMPTY : Hash.hash(code);
+    if (owner != null && code != null && !code.isEmpty()) {
+      owner.recordWrittenCode(newCodeHash, code);
+    }
     // the code may not be loaded, so compare hashes: setting the same code is not an update
     if (newCodeHash.equals(codeHash.get())) {
       return;

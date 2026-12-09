@@ -273,6 +273,9 @@ public final class JournalAccountV2 implements MutableAccount {
       this.code = null;
     } else {
       this.code = code.isEmpty() ? Code.EMPTY_CODE : new Code(code);
+      if (!code.isEmpty()) {
+        journal.recordCode(this.code.getCodeHash(), code);
+      }
     }
   }
 
