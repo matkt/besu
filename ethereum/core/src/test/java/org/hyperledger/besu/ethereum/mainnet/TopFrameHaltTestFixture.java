@@ -35,6 +35,7 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -131,6 +132,43 @@ public class TopFrameHaltTestFixture {
   /** A transaction that halts its top frame on the given preparation charge. */
   public Transaction transaction(final Halt halt) {
     return transactions.get(halt);
+  }
+
+  /** A fresh key pair, whose address is not in GENESIS_RESOURCE. */
+  public KeyPair newAuthority() {
+    return SIGNATURE_ALGORITHM.generateKeyPair();
+  }
+
+  /**
+   * A delegation transaction with one authorization per new authority, with gas for the preparation
+   * charges of the first {@code affordedAuthorities} of them only.
+   */
+  public Transaction delegationTransaction(
+      final List<KeyPair> authorities, final int affordedAuthorities) {
+    final List<CodeDelegation> delegations = new ArrayList<>();
+    for (final KeyPair key : authorities) {
+      delegations.add(
+          TransactionTestFixture.createSignedCodeDelegation(CHAIN_ID, EXISTING_CONTRACT, 0, key));
+    }
+    final Function<Long, Transaction> withGasLimit =
+        gasLimit ->
+            template(gasLimit)
+                .type(TransactionType.DELEGATE_CODE)
+                .to(Optional.of(EXISTING_CONTRACT))
+                .payload(CALL_DATA)
+                .codeDelegations(delegations)
+                .createTransaction(sender);
+    final GasCalculator gasCalculator = spec.getGasCalculator();
+    final Transaction draft = withGasLimit.apply(1_000_000L);
+    final long chargePerNewAuthority =
+        gasCalculator.stateGasCostCalculator().emptyAccountDelegationStateGas()
+            + gasCalculator.stateGasCostCalculator().authBaseStateGas()
+            + gasCalculator.getAccountWriteGasCost();
+    return withGasLimit.apply(
+        Math.max(
+                gasCalculator.transactionIntrinsicExecutionGas(draft),
+                gasCalculator.transactionFloorCost(draft))
+            + affordedAuthorities * chargePerNewAuthority);
   }
 
   private Transaction buildTransaction(final Halt halt) {

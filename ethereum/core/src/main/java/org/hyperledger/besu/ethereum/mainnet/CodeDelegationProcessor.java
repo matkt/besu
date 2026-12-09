@@ -28,6 +28,7 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.math.BigInteger;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.Optional;
 import java.util.Set;
 
@@ -73,8 +74,22 @@ public class CodeDelegationProcessor {
    */
   public CodeDelegationResult process(
       final WorldUpdater worldUpdater, final Transaction transaction) {
-    final CodeDelegationResult result = new CodeDelegationResult();
+    final Application application = start(worldUpdater, transaction);
+    while (application.hasNext()) {
+      application.applyNext();
+    }
+    return application.result();
+  }
 
+  /**
+   * Starts applying the transaction's authorizations one at a time, so that a caller can charge
+   * each before the next authority is read, as the spec does.
+   *
+   * @param worldUpdater The world state updater which is aware of code delegation.
+   * @param transaction The transaction being processed.
+   * @return The application, with nothing applied yet.
+   */
+  public Application start(final WorldUpdater worldUpdater, final Transaction transaction) {
     // ACCOUNT_WRITE is owed on the transaction's first write to a leaf. The sender's was written
     // at inclusion (nonce bump + fee, priced into TX_BASE) and a value transfer writes the
     // recipient's, so seeding both here exempts an authority that is either of them.
@@ -83,18 +98,59 @@ public class CodeDelegationProcessor {
     if (!transaction.getValue().isZero()) {
       transaction.getTo().ifPresent(writtenAccounts::add);
     }
+    return new Application(
+        worldUpdater, transaction.getCodeDelegationList().get().iterator(), writtenAccounts);
+  }
+
+  /** The authorizations of a transaction, applied one at a time. */
+  public final class Application {
+    private final WorldUpdater worldUpdater;
+    private final Iterator<CodeDelegation> codeDelegations;
+    private final Set<Address> writtenAccounts;
+    private final CodeDelegationResult result = new CodeDelegationResult();
     // Authorities owing no further AUTH_BASE: already delegated when first seen, or charged since.
-    final Set<Address> authBaseSettled = new HashSet<>();
+    private final Set<Address> authBaseSettled = new HashSet<>();
 
-    transaction
-        .getCodeDelegationList()
-        .get()
-        .forEach(
-            codeDelegation ->
-                processCodeDelegation(
-                    worldUpdater, codeDelegation, result, writtenAccounts, authBaseSettled));
+    private Application(
+        final WorldUpdater worldUpdater,
+        final Iterator<CodeDelegation> codeDelegations,
+        final Set<Address> writtenAccounts) {
+      this.worldUpdater = worldUpdater;
+      this.codeDelegations = codeDelegations;
+      this.writtenAccounts = writtenAccounts;
+    }
 
-    return result;
+    /**
+     * Whether an authorization is left to apply.
+     *
+     * @return true if there is one
+     */
+    public boolean hasNext() {
+      return codeDelegations.hasNext();
+    }
+
+    /**
+     * Reads the next authorization's authority and applies the authorization.
+     *
+     * @return the authority access it recorded, or empty if the authorization is invalid
+     */
+    public Optional<CodeDelegationResult.AuthorityAccess> applyNext() {
+      final int recorded = result.authorityAccesses().size();
+      processCodeDelegation(
+          worldUpdater, codeDelegations.next(), result, writtenAccounts, authBaseSettled);
+      return result.authorityAccesses().size() > recorded
+          ? Optional.of(result.authorityAccesses().get(recorded))
+          : Optional.empty();
+    }
+
+    /**
+     * What the applied authorizations recorded so far.
+     *
+     * @return the result
+     */
+    public CodeDelegationResult result() {
+      return result;
+    }
   }
 
   private void processCodeDelegation(

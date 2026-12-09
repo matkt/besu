@@ -57,6 +57,7 @@ import java.util.Set;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -315,8 +316,8 @@ public class MainnetTransactionProcessor {
       // Amsterdam charges authorizations at the top frame with no refund; pre-Amsterdam reserves
       // the worst case in the intrinsic and refunds it here.
       long codeDelegationRefund = 0L;
-      // Empty pre-Amsterdam and for non-delegation transactions.
-      List<CodeDelegationResult.AuthorityAccess> delegationAccesses = List.of();
+      // Null pre-Amsterdam and for non-delegation transactions.
+      CodeDelegationProcessor.Application delegationApplication = null;
       // Holds the applied delegations uncommitted until the top-frame preparation charges clear,
       // so a preparation out-of-gas rolls them back while a later dispatch failure keeps them.
       // Null pre-Amsterdam, which has no preparation charge to fail, and when there are no
@@ -328,15 +329,17 @@ public class MainnetTransactionProcessor {
         }
 
         final WorldUpdater delegationUpdater = worldState.updater();
-        final CodeDelegationResult codeDelegationResult =
-            maybeCodeDelegationProcessor.get().process(delegationUpdater, transaction);
-        eip2930WarmAddressList.addAll(codeDelegationResult.accessedDelegatorAddresses());
         if (stateGasCalc.isActive()) {
-          // Defer the commit so a preparation out-of-gas can roll the delegations back. The
-          // authorities reach the block access list as chargeCodeDelegationAccesses replays them.
-          delegationAccesses = codeDelegationResult.authorityAccesses();
+          // Defer the commit so a preparation out-of-gas can roll the delegations back. Each
+          // authorization is read, charged and applied in turn by chargeCodeDelegations, so an
+          // out-of-gas leaves the authorities after it unread, as in the spec.
+          delegationApplication =
+              maybeCodeDelegationProcessor.get().start(delegationUpdater, transaction);
           deferredDelegationUpdater = delegationUpdater;
         } else {
+          final CodeDelegationResult codeDelegationResult =
+              maybeCodeDelegationProcessor.get().process(delegationUpdater, transaction);
+          eip2930WarmAddressList.addAll(codeDelegationResult.accessedDelegatorAddresses());
           // Only reached when a block access list is tracked while state gas is disabled. Block
           // processing never does this, since both arrive with Amsterdam; it happens only when a
           // block access list is collected artificially for an earlier block. No top-frame charge
@@ -480,7 +483,7 @@ public class MainnetTransactionProcessor {
               frameWorldState,
               stateGasCalc,
               createTargetAlreadyAlive,
-              delegationAccesses);
+              delegationApplication);
 
       // Transaction-level state-gas charges persist regardless of the execution outcome, so put
       // them out of reach of a rollback.
@@ -869,7 +872,7 @@ public class MainnetTransactionProcessor {
       final WorldUpdater frameWorldState,
       final StateGasCostCalculator stateGasCalc,
       final boolean createTargetAlreadyAlive,
-      final List<CodeDelegationResult.AuthorityAccess> delegationAccesses) {
+      final CodeDelegationProcessor.@Nullable Application delegationApplication) {
     // Pre-Amsterdam forks pay none of these charges, but still record the recipient load below.
     final boolean stateGasActive = stateGasCalc.isActive();
     boolean outOfGas = false;
@@ -888,12 +891,12 @@ public class MainnetTransactionProcessor {
         create = mark.chargeSince(initialFrame);
       }
     } else {
-      if (stateGasActive && transaction.getType().equals(TransactionType.DELEGATE_CODE)) {
+      if (delegationApplication != null) {
         // A partial out-of-gas still leaves the earlier authorizations' state gas consumed; the
         // whole preparation shares one snapshot, so the failure path refunds it whenever any prep
         // charge halts — including the recipient's, charged after these.
         final StateGasMark mark = StateGasMark.of(initialFrame);
-        outOfGas = !chargeCodeDelegationAccesses(initialFrame, stateGasCalc, delegationAccesses);
+        outOfGas = !chargeCodeDelegations(initialFrame, stateGasCalc, delegationApplication);
         authorizations = mark.chargeSince(initialFrame);
       }
       if (!outOfGas) {
@@ -919,20 +922,27 @@ public class MainnetTransactionProcessor {
   }
 
   /**
-   * EIP-2780: replays each authorization's top-frame access in transaction order, touching the
-   * authority before charging it so an out-of-gas leaves the authorities after it out of the
-   * EIP-7928 block access list. Charges never partially consume gas, so the frame stays consistent
-   * on the authorization that stopped the replay; what the earlier ones consumed is refunded by the
-   * caller's failure path.
+   * EIP-2780: reads, charges and applies each authorization in transaction order, so an out-of-gas
+   * leaves the authorities after it unread, as in the spec, and out of the EIP-7928 block access
+   * list. The authority is touched before its charge, so one whose charge runs out of gas is still
+   * listed. Charges never partially consume gas, so the frame stays consistent on the authorization
+   * that stopped the loop; what the earlier ones consumed is refunded by the caller's failure path.
+   * The authorities are warmed once every authorization has been charged.
    *
    * @return true if every authorization was charged, false on the first out-of-gas
    */
-  private boolean chargeCodeDelegationAccesses(
+  private boolean chargeCodeDelegations(
       final MessageFrame initialFrame,
       final StateGasCostCalculator stateGasCalc,
-      final List<CodeDelegationResult.AuthorityAccess> delegationAccesses) {
+      final CodeDelegationProcessor.Application delegationApplication) {
     final long accountWriteCost = gasCalculator.getAccountWriteGasCost();
-    for (final CodeDelegationResult.AuthorityAccess access : delegationAccesses) {
+    while (delegationApplication.hasNext()) {
+      final Optional<CodeDelegationResult.AuthorityAccess> applied =
+          delegationApplication.applyNext();
+      if (applied.isEmpty()) {
+        continue;
+      }
+      final CodeDelegationResult.AuthorityAccess access = applied.get();
       initialFrame
           .getEip7928AccessList()
           .ifPresent(bal -> bal.addTouchedAccount(access.authority()));
@@ -950,6 +960,10 @@ public class MainnetTransactionProcessor {
         return false;
       }
     }
+    delegationApplication
+        .result()
+        .accessedDelegatorAddresses()
+        .forEach(initialFrame::warmUpAddress);
     return true;
   }
 
