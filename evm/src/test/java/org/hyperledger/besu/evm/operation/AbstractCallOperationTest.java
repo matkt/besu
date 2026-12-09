@@ -15,6 +15,9 @@
 package org.hyperledger.besu.evm.operation;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
@@ -22,6 +25,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.MainnetEVMs;
+import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.fluent.SimpleWorld;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
@@ -157,6 +161,80 @@ class AbstractCallOperationTest {
         .process(childFrame, OperationTracer.NO_TRACING);
     assertThat(childFrame.getState()).isEqualTo(MessageFrame.State.COMPLETED_SUCCESS);
     assertThat(childFrame.getOutputData()).isEqualTo(Bytes32.leftPad(DELEGATED.getBytes()));
+  }
+
+  @Test
+  void callToDelegatedAccountWithInsufficientBalanceStillLoadsTheTargetCode() {
+    final GasCalculator pragueGasCalculator = new PragueGasCalculator();
+    final EVM prague =
+        MainnetEVMs.prague(pragueGasCalculator, BigInteger.ONE, TestEvmConfigurations.EVM_V1);
+
+    assertThatThrownBy(
+            () ->
+                new CallOperation(pragueGasCalculator)
+                    .execute(insufficientBalanceCallFrame(delegatedWorld(true)), prague))
+        .hasMessage("Target code is missing");
+  }
+
+  @Test
+  void callCodeToDelegatedAccountWithInsufficientBalanceStillLoadsTheTargetCode() {
+    final GasCalculator pragueGasCalculator = new PragueGasCalculator();
+    final EVM prague =
+        MainnetEVMs.prague(pragueGasCalculator, BigInteger.ONE, TestEvmConfigurations.EVM_V1);
+
+    assertThatThrownBy(
+            () ->
+                new CallCodeOperation(pragueGasCalculator)
+                    .execute(insufficientBalanceCallFrame(delegatedWorld(true)), prague))
+        .hasMessage("Target code is missing");
+  }
+
+  @Test
+  void callToDelegatedAccountWithInsufficientBalanceFailsSoftly() {
+    final GasCalculator pragueGasCalculator = new PragueGasCalculator();
+    final EVM prague =
+        MainnetEVMs.prague(pragueGasCalculator, BigInteger.ONE, TestEvmConfigurations.EVM_V1);
+    final MessageFrame parentFrame = insufficientBalanceCallFrame(delegatedWorld(false));
+
+    new CallOperation(pragueGasCalculator).execute(parentFrame, prague);
+
+    assertThat(parentFrame.getMessageFrameStack().peek()).isSameAs(parentFrame);
+    assertThat(parentFrame.getStackItem(0)).isEqualTo(Bytes.EMPTY);
+  }
+
+  /** A world with a delegated account, whose target either has its code or fails when read. */
+  private SimpleWorld delegatedWorld(final boolean targetCodeMissing) {
+    final SimpleWorld world =
+        new SimpleWorld() {
+          @Override
+          public Account get(final Address address) {
+            if (targetCodeMissing && DELEGATION_TARGET.equals(address)) {
+              final Account target = mock(Account.class);
+              when(target.getAddress()).thenReturn(DELEGATION_TARGET);
+              when(target.getOrCreateCachedCode())
+                  .thenThrow(new IllegalStateException("Target code is missing"));
+              return target;
+            }
+            return super.get(address);
+          }
+        };
+    world.createAccount(STATE_CONTEXT, 1L, Wei.ONE);
+    world.createAccount(DELEGATED, 0L, Wei.ZERO).setCode(DELEGATION_CODE);
+    world.createAccount(DELEGATION_TARGET, 0L, Wei.ZERO).setCode(TARGET_CODE);
+    return world;
+  }
+
+  /** A frame about to call the delegated account with more value than STATE_CONTEXT holds. */
+  private MessageFrame insufficientBalanceCallFrame(final SimpleWorld world) {
+    final MessageFrame parentFrame = createParentFrame(world);
+    parentFrame.pushStackItem(Bytes.EMPTY); // output size
+    parentFrame.pushStackItem(Bytes.EMPTY); // output offset
+    parentFrame.pushStackItem(Bytes.EMPTY); // input size
+    parentFrame.pushStackItem(Bytes.EMPTY); // input offset
+    parentFrame.pushStackItem(Wei.of(2));
+    parentFrame.pushStackItem(DELEGATED.getBytes());
+    parentFrame.pushStackItem(Bytes.ofUnsignedLong(100_000L));
+    return parentFrame;
   }
 
   private MessageFrame callDelegatedAccount(final EVM evm, final CallOperation operation) {

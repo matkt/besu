@@ -243,6 +243,11 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
       }
     }
 
+    // The spec loads the code before the balance and depth tests, so a code that is missing fails
+    // the
+    // call even when it then soft-fails.
+    final Code code = getCode(evm, frame, contract);
+
     frame.clearReturnData();
 
     final Account account = getAccount(frame.getRecipientAddress(), frame);
@@ -272,8 +277,6 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
     }
 
     final Bytes inputData = frame.readMutableMemory(inputDataOffset, inputDataLength);
-
-    final Code code = getCode(evm, frame, contract);
 
     MessageFrame.Builder builder =
         MessageFrame.builder()
