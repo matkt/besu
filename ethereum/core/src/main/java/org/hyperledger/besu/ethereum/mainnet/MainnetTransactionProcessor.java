@@ -449,12 +449,16 @@ public class MainnetTransactionProcessor {
       } else {
         @SuppressWarnings("OptionalGetWithoutIsPresent") // isContractCall tests isPresent
         final Address to = transaction.getTo().get();
+        // EIP-2780: the spec reads the recipient's code once the preparation charges are paid, and
+        // never when they fail, so the frame starts empty and gets it after chargeTopFrame.
         final Code code =
-            processCodeFromAccount(
-                frameWorldState,
-                eip2930WarmAddressList,
-                frameWorldState.get(to),
-                accessLocationTracker);
+            stateGasCalc.isActive()
+                ? Code.EMPTY_CODE
+                : processCodeFromAccount(
+                    frameWorldState,
+                    eip2930WarmAddressList,
+                    frameWorldState.get(to),
+                    accessLocationTracker);
 
         initialFrame =
             commonMessageFrameBuilder
@@ -488,6 +492,14 @@ public class MainnetTransactionProcessor {
       if (prepCharges.halted()) {
         getMessageProcessor(initialFrame.getType()).haltBeforeStart(initialFrame, operationTracer);
       } else {
+        if (stateGasCalc.isActive() && !transaction.isContractCreation()) {
+          initialFrame.setCode(
+              processCodeFromAccount(
+                  frameWorldState,
+                  eip2930WarmAddressList,
+                  frameWorldState.get(initialFrame.getContractAddress()),
+                  accessLocationTracker));
+        }
         Deque<MessageFrame> messageFrameStack = initialFrame.getMessageFrameStack();
         while (!messageFrameStack.isEmpty()) {
           process(messageFrameStack.peekFirst(), operationTracer);

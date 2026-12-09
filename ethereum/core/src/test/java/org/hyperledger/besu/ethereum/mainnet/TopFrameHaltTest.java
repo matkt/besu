@@ -15,7 +15,12 @@
 package org.hyperledger.besu.ethereum.mainnet;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
+import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.mainnet.TopFrameHaltTestFixture.Halt;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
@@ -73,6 +78,32 @@ class TopFrameHaltTest {
     assertThat(result.getExceptionalHaltReason()).contains(ExceptionalHaltReason.INSUFFICIENT_GAS);
     final Account authority = worldUpdater.get(FIXTURE.authority());
     assertThat(authority == null || authority.getCode().isEmpty()).isTrue();
+  }
+
+  @Test
+  void haltedPreparationDoesNotReadTheRecipient() {
+    final WorldUpdater worldUpdater =
+        failingOnRead(FIXTURE.newWorldUpdater(), TopFrameHaltTestFixture.EXISTING_CONTRACT);
+
+    final TransactionProcessingResult result =
+        FIXTURE.process(
+            worldUpdater,
+            FIXTURE.transaction(Halt.DELEGATION_TO_NEW_AUTHORITY),
+            OperationTracer.NO_TRACING);
+
+    assertThat(result.isInvalid()).as(result.getValidationResult().toString()).isFalse();
+    assertThat(result.getExceptionalHaltReason()).contains(ExceptionalHaltReason.INSUFFICIENT_GAS);
+  }
+
+  /** A world updater, and its children, that fail on any read of one account. */
+  private static WorldUpdater failingOnRead(final WorldUpdater delegate, final Address address) {
+    final WorldUpdater guarded = mock(WorldUpdater.class, delegatesTo(delegate));
+    final IllegalStateException unexpectedRead =
+        new IllegalStateException("Unexpected read of account " + address);
+    doThrow(unexpectedRead).when(guarded).get(address);
+    doThrow(unexpectedRead).when(guarded).getAccount(address);
+    doAnswer(invocation -> failingOnRead(delegate.updater(), address)).when(guarded).updater();
+    return guarded;
   }
 
   /** Records the frame events a tracer sees, with the frame's state on exit. */

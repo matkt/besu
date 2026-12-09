@@ -249,7 +249,7 @@ public class MessageFrame {
   private final Address sender;
   private final Wei value;
   private final Wei apparentValue;
-  private final Code code;
+  private Code code;
 
   private Optional<Bytes> revertReason;
 
@@ -1465,6 +1465,16 @@ public class MessageFrame {
    */
   public Code getCode() {
     return code;
+  }
+
+  /**
+   * Replaces the code of a frame that has not started, for a caller that resolves it only after the
+   * frame's preparation charges.
+   *
+   * @param code the code to execute
+   */
+  public void setCode(final Code code) {
+    this.code = code;
   }
 
   /**
