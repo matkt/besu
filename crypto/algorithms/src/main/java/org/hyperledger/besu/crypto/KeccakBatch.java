@@ -31,7 +31,11 @@ public final class KeccakBatch {
   private static final String VECTOR_MODULE = "jdk.incubator.vector";
   // two lanes gain too little over hashing one by one
   private static final int MIN_LANES = 4;
+  // one input alone hashes as fast without SIMD
+  private static final int MIN_GROUP = 2;
   private static final int LANES = vectorLanes();
+  // one per thread: building one costs about as much as a hash
+  private static final ThreadLocal<VectorKeccak> VECTOR_KECCAK = new ThreadLocal<>();
 
   private KeccakBatch() {}
 
@@ -51,7 +55,7 @@ public final class KeccakBatch {
         in[i] = inputs[i].toArrayUnsafe();
         out[i] = new byte[Bytes32.SIZE];
       }
-      new VectorKeccak().hash(in, out, batched);
+      vectorKeccak().hash(in, out, batched);
       for (int i = 0; i < batched; i++) {
         hashes[i] = Bytes32.wrap(out[i]);
       }
@@ -73,14 +77,23 @@ public final class KeccakBatch {
 
   /**
    * Number of the first inputs to hash with SIMD: the full groups of {@code lanes}, and the last
-   * group too when it fills at least half of the lanes.
+   * group too when it has at least two inputs.
    */
   static int batchedCount(final int inputs, final int lanes) {
     if (lanes == 0) {
       return 0;
     }
     final int lastGroup = inputs % lanes;
-    return 2 * lastGroup >= lanes ? inputs : inputs - lastGroup;
+    return lastGroup >= MIN_GROUP ? inputs : inputs - lastGroup;
+  }
+
+  private static VectorKeccak vectorKeccak() {
+    VectorKeccak keccak = VECTOR_KECCAK.get();
+    if (keccak == null) {
+      keccak = new VectorKeccak();
+      VECTOR_KECCAK.set(keccak);
+    }
+    return keccak;
   }
 
   private static int vectorLanes() {

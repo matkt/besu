@@ -77,12 +77,12 @@ class KeccakBatchTest {
   }
 
   @Test
-  void batchesFullGroupsAndALastGroupAtLeastHalfFull() {
+  void batchesFullGroupsAndALastGroupOfAtLeastTwo() {
     assertThat(KeccakBatch.batchedCount(20, 0)).isZero();
-    assertThat(KeccakBatch.batchedCount(3, 8)).isZero();
-    assertThat(KeccakBatch.batchedCount(4, 8)).isEqualTo(4);
-    assertThat(KeccakBatch.batchedCount(19, 8)).isEqualTo(16);
-    assertThat(KeccakBatch.batchedCount(20, 8)).isEqualTo(20);
+    assertThat(KeccakBatch.batchedCount(1, 8)).isZero();
+    assertThat(KeccakBatch.batchedCount(2, 8)).isEqualTo(2);
+    assertThat(KeccakBatch.batchedCount(17, 8)).isEqualTo(16);
+    assertThat(KeccakBatch.batchedCount(18, 8)).isEqualTo(18);
     assertThat(KeccakBatch.batchedCount(5, 4)).isEqualTo(4);
     assertThat(KeccakBatch.batchedCount(6, 4)).isEqualTo(6);
   }
