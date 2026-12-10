@@ -140,6 +140,10 @@ public class BonsaiWorldStateUpdateAccumulator
     BonsaiAccount.assertCloseEnoughForDiffing(source, account, context);
   }
 
+  public CommittedTransactionListener getCommittedTransactionListener() {
+    return committedTransactionListener;
+  }
+
   public void setCommittedTransactionListener(final CommittedTransactionListener listener) {
     this.committedTransactionListener = listener == null ? NO_OP_LISTENER : listener;
   }

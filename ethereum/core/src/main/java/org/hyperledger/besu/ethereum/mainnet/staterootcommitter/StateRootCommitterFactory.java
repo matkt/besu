@@ -20,7 +20,9 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessListAccountLookup;
 import org.hyperledger.besu.ethereum.trie.forest.ForestWorldStateArchive;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.provider.PathBasedWorldStateProvider;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.BonsaiWorldState;
 import org.hyperledger.besu.plugin.data.BlockHeader;
+import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 import org.hyperledger.besu.plugin.services.worldstate.StateRootCommitter;
 
 import java.util.Optional;
@@ -31,6 +33,8 @@ import java.util.Optional;
  * <ul>
  *   <li>{@link ForestStateRootCommitter} — Forest archive
  *   <li>{@link BalStateRootCommitter} — Bonsai + BAL background root
+ *   <li>{@link IncrementalStateRootCommitter} — Bonsai frozen world state, root built during
+ *       execution
  *   <li>{@link TrieDisabledStateRootCommitter} — Bonsai flat (trie-disabled) mode
  *   <li>{@link DefaultStateRootCommitter} — Bonsai accumulator at persist
  * </ul>
@@ -39,30 +43,42 @@ public final class StateRootCommitterFactory {
 
   private enum Mode {
     BAL,
+    INCREMENTAL,
     DEFAULT,
     FOREST,
     TRIE_DISABLED
   }
 
+  /** System property that builds the state root of frozen world states during execution. */
+  public static final String INCREMENTAL_STATE_ROOT_PROPERTY = "besu.block.incrementalStateRoot";
+
   private final BalConfiguration balConfiguration;
+  private final boolean incrementalStateRootEnabled;
 
   public StateRootCommitterFactory(final BalConfiguration balConfiguration) {
+    this(balConfiguration, Boolean.getBoolean(INCREMENTAL_STATE_ROOT_PROPERTY));
+  }
+
+  public StateRootCommitterFactory(
+      final BalConfiguration balConfiguration, final boolean incrementalStateRootEnabled) {
     this.balConfiguration = balConfiguration;
+    this.incrementalStateRootEnabled = incrementalStateRootEnabled;
   }
 
   public StateRootCommitter forBlock(
       final ProtocolContext protocolContext,
       final BlockHeader blockHeader,
       final Optional<BlockAccessList> maybeBal,
-      final boolean storageFrozen) {
-    return switch (resolveMode(protocolContext, maybeBal)) {
+      final MutableWorldState worldState) {
+    return switch (resolveMode(protocolContext, maybeBal, worldState)) {
       case BAL ->
           new BalStateRootCommitter(
                   protocolContext,
                   blockHeader,
                   BlockAccessListAccountLookup.of(maybeBal.get()),
-                  storageFrozen)
+                  worldState.isStorageFrozen())
               .start();
+      case INCREMENTAL -> new IncrementalStateRootCommitter((BonsaiWorldState) worldState).start();
       case DEFAULT -> new DefaultStateRootCommitter();
       case FOREST -> ForestStateRootCommitter.INSTANCE;
       case TRIE_DISABLED -> TrieDisabledStateRootCommitter.INSTANCE;
@@ -70,7 +86,9 @@ public final class StateRootCommitterFactory {
   }
 
   private Mode resolveMode(
-      final ProtocolContext protocolContext, final Optional<BlockAccessList> maybeBal) {
+      final ProtocolContext protocolContext,
+      final Optional<BlockAccessList> maybeBal,
+      final MutableWorldState worldState) {
     if (protocolContext.getWorldStateArchive() instanceof ForestWorldStateArchive) {
       return Mode.FOREST;
     }
@@ -81,6 +99,12 @@ public final class StateRootCommitterFactory {
     }
     if (isTrieDisabled(protocolContext)) {
       return Mode.TRIE_DISABLED;
+    }
+    // it computes the root only, so the world state must write no trie node
+    if (incrementalStateRootEnabled
+        && worldState instanceof BonsaiWorldState
+        && worldState.isStorageFrozen()) {
+      return Mode.INCREMENTAL;
     }
     return Mode.DEFAULT;
   }

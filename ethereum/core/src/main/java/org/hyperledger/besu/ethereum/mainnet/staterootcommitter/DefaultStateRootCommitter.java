@@ -83,6 +83,41 @@ public class DefaultStateRootCommitter implements StateRootCommitter {
     return StateRootComputations.pathBased(root, writes);
   }
 
+  /**
+   * Adds the slots of the storage the block cleared to the accumulator, as {@link #compute} does.
+   */
+  static void clearStorage(
+      final BonsaiWorldState bonsai, final BonsaiWorldStateUpdateAccumulator accumulator) {
+    new DefaultComputation(bonsai, accumulator, (worldState, address) -> address.addressHash())
+        .clearStorage();
+  }
+
+  /** The root of the account's storage trie before the block's slot changes. */
+  static Hash startingStorageRoot(
+      final BonsaiWorldStateUpdateAccumulator accumulator,
+      final Address address,
+      final BonsaiAccount prior) {
+    return prior == null || accumulator.getStorageToClear().contains(address)
+        ? Hash.EMPTY_TRIE_HASH
+        : prior.getStorageRoot();
+  }
+
+  /** Whether the block cleared the account's storage or changed one of its slots. */
+  static boolean hasStorageChange(
+      final BonsaiWorldStateUpdateAccumulator accumulator,
+      final Address address,
+      final Map<StorageSlotKey, BonsaiValue<UInt256>> slots) {
+    if (accumulator.getStorageToClear().contains(address)) {
+      return true;
+    }
+    for (final BonsaiValue<UInt256> slot : slots.values()) {
+      if (slot.isChanged()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private static final class DefaultComputation {
 
     private final BonsaiWorldState bonsai;
@@ -129,7 +164,7 @@ public class DefaultStateRootCommitter implements StateRootCommitter {
         if (accountValue == null) {
           continue;
         }
-        if (hasStorageChange(address, storageAccountUpdate.getValue())) {
+        if (hasStorageChange(worldStateUpdater, address, storageAccountUpdate.getValue())) {
           storageFutures.put(
               address,
               CompletableFuture.supplyAsync(
@@ -140,7 +175,8 @@ public class DefaultStateRootCommitter implements StateRootCommitter {
           // back since
           accountValue
               .getUpdated()
-              .setStorageRoot(startingStorageRoot(address, accountValue.getPrior()));
+              .setStorageRoot(
+                  startingStorageRoot(worldStateUpdater, address, accountValue.getPrior()));
         }
       }
 
@@ -211,7 +247,8 @@ public class DefaultStateRootCommitter implements StateRootCommitter {
       final boolean storageCleared = worldStateUpdater.getStorageToClear().contains(updatedAddress);
       final MerkleTrie<Bytes, Bytes> storageTrie =
           bonsai.createStorageTrie(
-              updatedAddressHash, startingStorageRoot(updatedAddress, accountOriginal));
+              updatedAddressHash,
+              startingStorageRoot(worldStateUpdater, updatedAddress, accountOriginal));
 
       for (final Map.Entry<StorageSlotKey, BonsaiValue<UInt256>> storageUpdate :
           storageUpdates.entrySet()) {
@@ -240,26 +277,6 @@ public class DefaultStateRootCommitter implements StateRootCommitter {
                 u -> u.putTrieNode(TrieNodeKey.of(updatedAddressHash, location), nodeHash, value));
       }
       return accountDeleted ? Hash.EMPTY_TRIE_HASH : Hash.wrap(storageTrie.getRootHash());
-    }
-
-    /** The root of the account's storage trie before the block's slot changes. */
-    private Hash startingStorageRoot(final Address address, final BonsaiAccount prior) {
-      return prior == null || worldStateUpdater.getStorageToClear().contains(address)
-          ? Hash.EMPTY_TRIE_HASH
-          : prior.getStorageRoot();
-    }
-
-    private boolean hasStorageChange(
-        final Address address, final Map<StorageSlotKey, BonsaiValue<UInt256>> slots) {
-      if (worldStateUpdater.getStorageToClear().contains(address)) {
-        return true;
-      }
-      for (final BonsaiValue<UInt256> slot : slots.values()) {
-        if (slot.isChanged()) {
-          return true;
-        }
-      }
-      return false;
     }
 
     /** Whether the block left the account's trie value and storage as it found them. */

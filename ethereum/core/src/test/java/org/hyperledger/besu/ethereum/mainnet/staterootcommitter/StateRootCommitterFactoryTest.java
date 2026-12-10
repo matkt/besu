@@ -87,8 +87,7 @@ class StateRootCommitterFactoryTest {
 
       try (BonsaiWorldState worldState = getWorldState(false)) {
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.empty(), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.empty(), worldState);
 
         assertThat(committer).isInstanceOf(DefaultStateRootCommitter.class);
       }
@@ -114,8 +113,7 @@ class StateRootCommitterFactoryTest {
 
       try (BonsaiWorldState worldState = getWorldState(false)) {
         final StateRootCommitter committer =
-            disabledFactory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            disabledFactory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
 
         assertThat(committer).isInstanceOf(DefaultStateRootCommitter.class);
       }
@@ -128,8 +126,7 @@ class StateRootCommitterFactoryTest {
 
       try (BonsaiWorldState worldState = getWorldState(false)) {
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
 
         assertThat(committer).isInstanceOf(BalStateRootCommitter.class);
       }
@@ -151,7 +148,11 @@ class StateRootCommitterFactoryTest {
         final BlockAccessList bal = balanceAndNonceBal(testAddress("c0"), Wei.of(1), 0L);
 
         final StateRootCommitter committer =
-            factory.forBlock(forestContext, child, Optional.of(bal), false);
+            factory.forBlock(
+                forestContext,
+                child,
+                Optional.of(bal),
+                forestFixture.getStateArchive().getWorldState());
 
         assertThat(committer).isSameAs(ForestStateRootCommitter.INSTANCE);
       } finally {
@@ -169,8 +170,7 @@ class StateRootCommitterFactoryTest {
 
       try (BonsaiWorldState worldState = getWorldState(false)) {
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
 
         assertThat(committer).isInstanceOf(TrieDisabledStateRootCommitter.class);
       } finally {
@@ -202,8 +202,7 @@ class StateRootCommitterFactoryTest {
       try (BonsaiWorldState worldState = getWorldState(false)) {
         applyBalanceAndNonce(worldState, address, newBalance, newNonce);
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
         worldState.persist(blockHeader, committer);
         balRoot = worldState.rootHash();
       }
@@ -252,8 +251,7 @@ class StateRootCommitterFactoryTest {
         applyBalanceAndNonce(worldState, address1, balance1, nonce1);
         applyBalanceAndNonce(worldState, address2, balance2, nonce2);
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
         worldState.persist(blockHeader, committer);
         assertThat(worldState.rootHash()).isEqualTo(expectedRoot);
       }
@@ -267,8 +265,7 @@ class StateRootCommitterFactoryTest {
 
       try (BonsaiWorldState worldState = getWorldState(false)) {
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
         worldState.persist(blockHeader, committer);
         assertThat(worldState.rootHash()).isEqualTo(expectedRoot);
       }
@@ -286,8 +283,7 @@ class StateRootCommitterFactoryTest {
       try (BonsaiWorldState worldState = getWorldState(false)) {
         applyBalanceAndNonce(worldState, address, balBalance, 0L);
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
 
         assertThatThrownBy(() -> worldState.persist(blockHeader, committer))
             .isInstanceOf(StateRootMismatchException.class)
@@ -306,8 +302,7 @@ class StateRootCommitterFactoryTest {
       try (BonsaiWorldState worldState = getWorldState(false)) {
         applyBalanceAndNonce(worldState, address, newBalance, 0L);
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
         committer.cancel();
 
         assertThatThrownBy(() -> committer.compute(worldState, blockHeader, worldState.updater()))
@@ -332,8 +327,7 @@ class StateRootCommitterFactoryTest {
       try (BonsaiWorldState worldState = getWorldState(false)) {
         assertThat(worldState.get(address)).isNull();
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
         worldState.persist(blockHeader, committer);
 
         assertThat(worldState.rootHash()).isEqualTo(expectedRoot);
@@ -356,8 +350,7 @@ class StateRootCommitterFactoryTest {
         assertThat(worldState.get(address)).isNull();
 
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
         worldState.persist(blockHeader, committer);
 
         assertThat(worldState.rootHash()).isEqualTo(expectedRoot);
@@ -377,8 +370,7 @@ class StateRootCommitterFactoryTest {
       try (BonsaiWorldState worldState = getWorldState(true)) {
         assertThat(worldState.get(address)).isNull();
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
         worldState.persist(blockHeader, committer);
 
         assertThat(worldState.rootHash()).isEqualTo(expectedRoot);
@@ -425,8 +417,7 @@ class StateRootCommitterFactoryTest {
 
       try (BonsaiWorldState worldState = getWorldState(true)) {
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
         worldState.persist(blockHeader, committer);
 
         assertThat(worldState.rootHash()).isEqualTo(expectedRoot);
@@ -470,8 +461,7 @@ class StateRootCommitterFactoryTest {
 
       try (BonsaiWorldState worldState = getWorldState(true)) {
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
         worldState.persist(blockHeader, committer);
 
         assertThat(worldState.rootHash()).isEqualTo(expectedRoot);
@@ -528,8 +518,7 @@ class StateRootCommitterFactoryTest {
 
       try (BonsaiWorldState worldState = getWorldState(true)) {
         final StateRootCommitter committer =
-            factory.forBlock(
-                protocolContext, blockHeader, Optional.of(bal), worldState.isStorageFrozen());
+            factory.forBlock(protocolContext, blockHeader, Optional.of(bal), worldState);
         worldState.persist(blockHeader, committer);
 
         assertThat(worldState.rootHash()).isEqualTo(expectedRoot);

@@ -74,6 +74,7 @@ import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 import org.hyperledger.besu.metrics.noop.NoOpMetricsSystem;
 import org.hyperledger.besu.plugin.services.storage.DataStorageFormat;
 import org.hyperledger.besu.plugin.services.storage.KeyValueStorage;
+import org.hyperledger.besu.plugin.services.storage.KeyValueStorageTransaction;
 import org.hyperledger.besu.plugin.services.worldstate.MutableWorldState;
 import org.hyperledger.besu.plugin.services.worldstate.StateRootCommitter;
 import org.hyperledger.besu.plugin.services.worldstate.StateRootComputation;
@@ -323,12 +324,19 @@ class StateRootCommitterIntegrationTest {
       final BlockHeader blockHeader = harness.childHeader(parent, blockChange);
       final StateRootCommitterFactory factory = new StateRootCommitterFactory(balConfiguration());
 
-      assertThat(factory.forBlock(harness.protocolContext(), blockHeader, Optional.empty(), false))
-          .isInstanceOf(DefaultStateRootCommitter.class);
-      assertThat(
-              factory.forBlock(
-                  harness.protocolContext(), blockHeader, Optional.of(blockChange.toBal()), false))
-          .isInstanceOf(BalStateRootCommitter.class);
+      try (BonsaiWorldState worldState = harness.newWritableWorldState()) {
+        assertThat(
+                factory.forBlock(
+                    harness.protocolContext(), blockHeader, Optional.empty(), worldState))
+            .isInstanceOf(DefaultStateRootCommitter.class);
+        assertThat(
+                factory.forBlock(
+                    harness.protocolContext(),
+                    blockHeader,
+                    Optional.of(blockChange.toBal()),
+                    worldState))
+            .isInstanceOf(BalStateRootCommitter.class);
+      }
     }
   }
 
@@ -701,10 +709,7 @@ class StateRootCommitterIntegrationTest {
         worldState.updater().commit();
         final StateRootCommitter committer =
             factory.forBlock(
-                balHarness.protocolContext(),
-                balBlockHeader,
-                Optional.of(bal),
-                worldState.isStorageFrozen());
+                balHarness.protocolContext(), balBlockHeader, Optional.of(bal), worldState);
         worldState.persist(balBlockHeader, committer);
       }
 
@@ -742,10 +747,7 @@ class StateRootCommitterIntegrationTest {
             worldState.persist(
                 blockHeader,
                 factory.forBlock(
-                    cachedHarness.protocolContext(),
-                    blockHeader,
-                    maybeBal,
-                    worldState.isStorageFrozen()));
+                    cachedHarness.protocolContext(), blockHeader, maybeBal, worldState));
             storageRoot = ((BonsaiAccount) worldState.get(CONTRACT)).getStorageRoot();
           }
 
@@ -763,6 +765,188 @@ class StateRootCommitterIntegrationTest {
           ((Closeable) cacheManager).close();
         }
       }
+    }
+  }
+
+  @Nested
+  class IncrementalStateRoot {
+
+    private static final Address CREATED =
+        Address.fromHexString("0x00000000000000000000000000000000000000c1");
+    private static final Address RECREATED =
+        Address.fromHexString("0x00000000000000000000000000000000000000c2");
+    private static final UInt256 OTHER_SLOT = UInt256.valueOf(8);
+    private static final UInt256 LATER_SLOT = UInt256.valueOf(9);
+
+    private BonsaiKvHarness harness;
+    private BlockHeader parent;
+
+    @BeforeEach
+    void persistParentWithStorage() {
+      harness = BonsaiKvHarness.create();
+      final BlockHeader genesis = harness.persistParent();
+      final BlockChange firstBlock = BlockChange.complex();
+      parent = harness.childHeader(genesis, firstBlock);
+      try (BonsaiWorldState worldState = harness.newWritableWorldState()) {
+        firstBlock.apply(worldState.updater());
+        worldState.updater().commit();
+        worldState.persist(parent, new DefaultStateRootCommitter());
+      }
+    }
+
+    @Test
+    void rootFollowsTransactionsThatChangeSetBackCreateDeleteAndRecreate() {
+      final Hash expectedRoot = defaultRoot();
+
+      try (BonsaiWorldState worldState = frozenWorldState()) {
+        final IncrementalStateRootCommitter committer =
+            new IncrementalStateRootCommitter(worldState, Runnable::run).start();
+        applyTransactions(worldState);
+
+        assertThat(committer.applyLastChanges()).isEqualTo(expectedRoot);
+        assertThat(committer.applyMissedChanges()).isZero();
+        committer.cancel();
+        ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
+      }
+    }
+
+    @Test
+    void persistWritesTheTrieLogOfTheDefaultCommitter() {
+      final BlockHeader blockHeader = blockHeader(defaultRoot());
+      try (BonsaiWorldState worldState = frozenWorldState()) {
+        applyTransactions(worldState);
+        worldState.persist(blockHeader, new DefaultStateRootCommitter());
+      }
+      final TrieLogLayer defaultTrieLog = harness.takeTrieLog(blockHeader);
+
+      try (BonsaiWorldState worldState = frozenWorldState()) {
+        final StateRootCommitter committer =
+            new IncrementalStateRootCommitter(worldState, Runnable::run).start();
+        applyTransactions(worldState);
+        worldState.persist(blockHeader, committer);
+      }
+
+      assertThat(harness.takeTrieLog(blockHeader)).isEqualTo(defaultTrieLog);
+    }
+
+    @Test
+    void persistAppliesChangesNoTransactionReported() {
+      final BlockHeader blockHeader = blockHeader(defaultRoot());
+      try (BonsaiWorldState worldState = frozenWorldState()) {
+        applyTransactions(worldState);
+        worldState.persist(blockHeader, new DefaultStateRootCommitter());
+      }
+      final TrieLogLayer defaultTrieLog = harness.takeTrieLog(blockHeader);
+
+      try (BonsaiWorldState worldState = frozenWorldState()) {
+        // never started, so no transaction reports its changes
+        final StateRootCommitter committer =
+            new IncrementalStateRootCommitter(worldState, Runnable::run);
+        applyTransactions(worldState);
+        worldState.persist(blockHeader, committer);
+      }
+
+      assertThat(harness.takeTrieLog(blockHeader)).isEqualTo(defaultTrieLog);
+    }
+
+    @Test
+    void factorySelectsItForAnImportedBlockOnAFrozenWorldState() {
+      final StateRootCommitterFactory factory =
+          new StateRootCommitterFactory(ImmutableBalConfiguration.builder().build(), true);
+      final BlockHeader blockHeader = blockHeader(parent.getStateRoot());
+      try (BonsaiWorldState worldState = harness.newWritableWorldState()) {
+        assertThat(
+                factory.forBlock(
+                    harness.protocolContext(), blockHeader, Optional.empty(), worldState))
+            .isInstanceOf(DefaultStateRootCommitter.class);
+
+        worldState.freezeStorage();
+        final StateRootCommitter committer =
+            factory.forBlock(harness.protocolContext(), blockHeader, Optional.empty(), worldState);
+        assertThat(committer).isInstanceOf(IncrementalStateRootCommitter.class);
+        committer.cancel();
+      }
+    }
+
+    /** Transactions that change values, set some back, create accounts, delete and recreate one. */
+    private List<Consumer<WorldUpdater>> transactions() {
+      final UInt256 slot = SLOT.getSlotKey().orElseThrow();
+      return List.of(
+          u -> {
+            u.getAccount(EOA).setBalance(Wei.ONE);
+            u.getAccount(EOA).setNonce(13L);
+            u.getAccount(CONTRACT).setBalance(Wei.ONE);
+            u.getAccount(CONTRACT).setStorageValue(slot, UInt256.ONE);
+            u.getAccount(CONTRACT).setStorageValue(OTHER_SLOT, UInt256.valueOf(5));
+          },
+          u -> {
+            u.getAccount(CONTRACT).setStorageValue(slot, SLOT_VALUE);
+            u.getAccount(CONTRACT).setStorageValue(OTHER_SLOT, UInt256.ZERO);
+            final MutableAccount created = u.getOrCreate(CREATED);
+            created.setBalance(Wei.of(3));
+            created.setStorageValue(OTHER_SLOT, UInt256.valueOf(9));
+          },
+          u -> {
+            u.getAccount(EOA).setBalance(Wei.of(10_000_000));
+            u.getAccount(CONTRACT).setBalance(Wei.of(5_000_000));
+            // the slots set back above are written again with this one
+            u.getAccount(CONTRACT).setStorageValue(LATER_SLOT, UInt256.valueOf(6));
+            u.getAccount(CREATED).setStorageValue(OTHER_SLOT, UInt256.valueOf(10));
+            final MutableAccount recreated = u.getOrCreate(RECREATED);
+            recreated.setBalance(Wei.of(4));
+            recreated.setStorageValue(OTHER_SLOT, UInt256.valueOf(12));
+          },
+          u -> u.deleteAccount(RECREATED),
+          u -> {
+            // its storage is cleared, and the slot written before is no longer in the block
+            final MutableAccount recreated = u.getOrCreate(RECREATED);
+            recreated.setBalance(Wei.of(7));
+            recreated.setStorageValue(LATER_SLOT, UInt256.valueOf(13));
+          });
+    }
+
+    private void applyTransactions(final BonsaiWorldState worldState) {
+      for (final Consumer<WorldUpdater> transaction : transactions()) {
+        final WorldUpdater updater = worldState.updater().updater();
+        transaction.accept(updater);
+        updater.commit();
+        worldState.updater().commit();
+      }
+    }
+
+    private Hash defaultRoot() {
+      try (BonsaiWorldState worldState = frozenWorldState()) {
+        applyTransactions(worldState);
+        final Hash root =
+            new DefaultStateRootCommitter().compute(worldState, null, worldState.updater()).root();
+        ((BonsaiWorldStateUpdateAccumulator) worldState.updater()).reset();
+        return root;
+      }
+    }
+
+    /** A copy of the parent's world state, frozen as for a new payload. */
+    private BonsaiWorldState frozenWorldState() {
+      final BonsaiWorldState worldState =
+          (BonsaiWorldState)
+              harness
+                  .protocolContext()
+                  .getWorldStateArchive()
+                  .getWorldState(
+                      WorldStateQueryParams.newBuilder()
+                          .withBlockHeader(parent)
+                          .withShouldWorldStateUpdateHead(false)
+                          .build())
+                  .orElseThrow();
+      worldState.freezeStorage();
+      return worldState;
+    }
+
+    private BlockHeader blockHeader(final Hash stateRoot) {
+      return new BlockHeaderTestFixture()
+          .parentHash(parent.getHash())
+          .number(parent.getNumber() + 1L)
+          .stateRoot(stateRoot)
+          .buildHeader();
     }
   }
 
@@ -919,10 +1103,7 @@ class StateRootCommitterIntegrationTest {
       final StateRootCommitterFactory factory = new StateRootCommitterFactory(balConfiguration());
       final StateRootCommitter committer =
           factory.forBlock(
-              protocolContext,
-              blockHeader,
-              Optional.of(blockChange.toBal()),
-              bonsaiWorldState.isStorageFrozen());
+              protocolContext, blockHeader, Optional.of(blockChange.toBal()), bonsaiWorldState);
       bonsaiWorldState.persist(blockHeader, committer);
       appendBlock(blockHeader);
       return bonsaiWorldState.rootHash();
@@ -1218,6 +1399,17 @@ class StateRootCommitterIntegrationTest {
       final byte[] serialized =
           trieLogStorage.get(blockHeader.getHash().getBytes().toArrayUnsafe()).orElseThrow();
       return BonsaiTrieLogFactory.readFrom(new BytesValueRLPInput(Bytes.wrap(serialized), false));
+    }
+
+    /**
+     * Reads the block's trie log and removes it, so that the next persist of the block saves one.
+     */
+    TrieLogLayer takeTrieLog(final BlockHeader blockHeader) {
+      final TrieLogLayer trieLog = readTrieLog(blockHeader);
+      final KeyValueStorageTransaction transaction = trieLogStorage.startTransaction();
+      transaction.remove(blockHeader.getHash().getBytes().toArrayUnsafe());
+      transaction.commit();
+      return trieLog;
     }
 
     KvSnapshot captureFlatDbSnapshot() {
