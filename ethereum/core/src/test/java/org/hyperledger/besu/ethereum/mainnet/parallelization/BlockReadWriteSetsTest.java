@@ -78,7 +78,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void aReaderStoredBeforeItsWriterIsInvalidatedByIt() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.store(1, readWrite(10, 10, 11), true);
 
     readWriteSets.store(0, readWrite(10, 10, 11), true);
@@ -89,7 +89,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void aReaderStoredAfterItsWriterInvalidatesItself() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
 
     readWriteSets.store(1, readWrite(10, 10, 11), true);
@@ -99,7 +99,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void aReaderOfTheValueItsWriterLeavesStaysValid() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
 
     readWriteSets.store(1, readWrite(10, 11, 12), true);
@@ -109,7 +109,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void executedWritesReplaceWhatTheReadWriteSetPredicted() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     // predicted to leave 11, which the reader read
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     readWriteSets.store(1, readWrite(10, 11, 12), true);
@@ -123,7 +123,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void aTakenReadWriteSetKeepsItsPredictedWrites() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     final ReadWriteSet taken = readWrite(10, 10, 11);
     readWriteSets.store(0, taken, true);
     readWriteSets.store(1, readWrite(10, 11, 12), true);
@@ -140,7 +140,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void anExecutedPositionTakesNoReadWriteSetAndIsNotInvalidated() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.reportExecuted(1, List.of(), Set.of());
     readWriteSets.applyReported();
 
@@ -152,7 +152,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void onlyIfEmptyKeepsTheReadWriteSetStoredFirst() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(2);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(2, null);
     final ReadWriteSet refreshed =
         readWriteSet(new Read[] {new Read(SLOT, v(11), v(10))}, new Write[0], Set.of(), true);
     readWriteSets.store(1, refreshed, false);
@@ -163,7 +163,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void seedsAreTheValuesTheWritesBeforeLeave() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     final ReadWriteSet reader = readWrite(10, 10, 11);
     readWriteSets.store(1, reader, true);
@@ -176,7 +176,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void noSeedsWhenNothingMoved() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     final ReadWriteSet reader = readWrite(10, 11, 12);
     readWriteSets.store(1, reader, true);
@@ -186,7 +186,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void aRefreshedReadWriteSetReadingASeedWhoseWriterIsGoneMoves() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     // refreshed on 11, which no transaction before it writes any more: the slot is at the parent's
     final ReadWriteSet refreshed =
         readWriteSet(new Read[] {new Read(SLOT, v(11), v(10))}, new Write[0], Set.of(), true);
@@ -198,7 +198,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void aClearedAccountIsNotTrackedAndItsReadersAreNotRefreshed() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.store(0, readWriteSet(new Read[0], new Write[0], Set.of(CONTRACT), false), true);
     final ReadWriteSet reader = readWrite(10, 10, 11);
     readWriteSets.store(1, reader, true);
@@ -210,7 +210,7 @@ class BlockReadWriteSetsTest {
   @Test
   void aSlotWrittenByTooManyTransactionsIsNoLongerTracked() {
     final int writers = BlockReadWriteSets.MAX_INDEXED_PER_SLOT + 1;
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(writers + 1);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(writers + 1, null);
     for (int i = 0; i < writers; i++) {
       readWriteSets.store(i, readWrite(10, 10 + i, 11 + i), true);
     }
@@ -223,7 +223,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void invalidatedPositionsAreTakenInBlockOrderAfterTheGivenOne() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(5);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(5, null);
     readWriteSets.store(1, readWrite(10, 10, 11), true);
     readWriteSets.store(2, readWrite(10, 10, 11), true);
     readWriteSets.store(
@@ -243,7 +243,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void aStoredRefreshReplacesThePredictionItsReadersRelyOn() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     readWriteSets.store(1, readWrite(10, 11, 12), true);
     readWriteSets.store(2, readWrite(10, 12, 13), true);
@@ -264,7 +264,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void aRefreshStoredAfterTheTakeGivesWayToTheTakenWrites() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     final ReadWriteSet run = readWrite(10, 11, 12);
     readWriteSets.store(1, run, true);
@@ -291,7 +291,7 @@ class BlockReadWriteSetsTest {
   @Test
   void readersPastTheCapAreNotInvalidatedButGetSeeds() {
     final int readers = BlockReadWriteSets.MAX_INDEXED_PER_SLOT + 1;
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1, null);
     for (int i = 1; i <= readers; i++) {
       readWriteSets.store(i, readWrite(10, 10, 10), true);
     }
@@ -311,7 +311,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void aPredictedWriteThatExecutionDoesNotMakeLeavesItsReadersOnTheParentsValue() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     final ReadWriteSet reader = readWrite(10, 11, 12);
     readWriteSets.store(1, reader, true);
@@ -325,7 +325,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void anAccountAnExecutedTransactionClearedIsNoLongerTracked() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(3, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     final ReadWriteSet reader = readWrite(10, 11, 12);
     readWriteSets.store(2, reader, true);
@@ -341,7 +341,7 @@ class BlockReadWriteSetsTest {
 
   @Test
   void writesToAnUntrackedAccountInvalidateNoReader() {
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(4, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     readWriteSets.store(3, readWrite(10, 11, 12), true);
     readWriteSets.reportExecuted(1, List.of(), Set.of(CONTRACT));
@@ -355,7 +355,7 @@ class BlockReadWriteSetsTest {
   @Test
   void aBlockRunsAtMostItsRefreshes() {
     final int readers = BlockReadWriteSets.MAX_REFRESHES_PER_BLOCK + 1;
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     for (int i = 1; i <= readers; i++) {
       readWriteSets.store(i, readWrite(10, 10, 10), true);
@@ -373,7 +373,7 @@ class BlockReadWriteSetsTest {
   @Test
   void seedsAloneCountNoRefresh() {
     final int readers = BlockReadWriteSets.MAX_REFRESHES_PER_BLOCK + 1;
-    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1);
+    final BlockReadWriteSets readWriteSets = new BlockReadWriteSets(readers + 1, null);
     readWriteSets.store(0, readWrite(10, 10, 11), true);
     for (int i = 1; i <= readers; i++) {
       readWriteSets.store(i, readWrite(10, 10, 10), true);

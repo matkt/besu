@@ -226,8 +226,16 @@ final class BlockReadWriteSets {
   private volatile boolean finished;
   private volatile int blockProcessingAt = -1;
 
-  BlockReadWriteSets(final int size) {
+  /** Told, under the lock, of each write that invalidates a stored read/write set. */
+  interface InvalidationListener {
+    void invalidated(int position, int blockProcessingAt);
+  }
+
+  private final @Nullable InvalidationListener invalidationListener;
+
+  BlockReadWriteSets(final int size, final @Nullable InvalidationListener invalidationListener) {
     this.size = size;
+    this.invalidationListener = invalidationListener;
     this.latest = new AtomicReferenceArray<>(size);
     this.indexedReads = new ReadWriteSet[size];
     this.indexedWrites = new Write[size][];
@@ -561,6 +569,9 @@ final class BlockReadWriteSets {
 
     everInvalidated.set(position);
     invalidated.set(position);
+    if (invalidationListener != null) {
+      invalidationListener.invalidated(position, blockProcessingAt);
+    }
     changed.release();
   }
 

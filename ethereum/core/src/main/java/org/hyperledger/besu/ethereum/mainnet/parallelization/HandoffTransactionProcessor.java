@@ -25,6 +25,7 @@ import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.B
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.RawWrite;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.ReplayCauses.Cause;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.ReplayCauses.RefreshStep;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
@@ -136,7 +137,17 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       final Executor executor,
       final Optional<BlockAccessListBuilder> blockAccessListBuilder,
       final Optional<BlockHeader> maybeParentHeader) {
-    final BlockReadWriteSets sets = new BlockReadWriteSets(transactions.size());
+    final ReplayCauses causes =
+        replayCauseMetrics
+            .map(
+                metrics ->
+                    new ReplayCauses(
+                        metrics,
+                        transactions.stream().mapToLong(Transaction::getGasLimit).toArray(),
+                        System::nanoTime))
+            .orElse(null);
+    final BlockReadWriteSets sets =
+        new BlockReadWriteSets(transactions.size(), causes == null ? null : causes::invalidated);
     final BlockRun run =
         new BlockRun(
             protocolContext,
@@ -151,10 +162,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     runReadWriteSets = new AtomicReferenceArray<>(transactions.size());
     readWriteSets = sets;
     blockRun = run;
-    replayCauses =
-        replayCauseMetrics
-            .map(metrics -> new ReplayCauses(metrics, transactions.size()))
-            .orElse(null);
+    replayCauses = causes;
 
     super.runAsyncBlock(
         protocolContext,
@@ -170,7 +178,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     // block processing reaches the first two transactions before a worker could refresh them
     if (refreshExecutor.isPresent() && maybeParentHeader.isPresent() && transactions.size() > 2) {
       try {
-        refreshExecutor.get().execute(() -> refreshInvalidated(sets, run));
+        refreshExecutor.get().execute(() -> refreshInvalidated(sets, run, causes));
       } catch (final RejectedExecutionException e) {
         LOG.debug("Could not start refreshing the block's runs", e);
       }
@@ -247,7 +255,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     if (refreshExecutor.isEmpty() && run != null) {
       // the refreshes the worker runs before block processing gets here
       for (int position = nextInvalidated(sets); position >= 0; position = nextInvalidated(sets)) {
-        refresh(sets, run, position);
+        refresh(sets, run, position, replayCauses);
       }
     }
 
@@ -402,20 +410,32 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
    * Refreshes the read/write sets the block's earlier transactions invalidate, nearest to block
    * processing first, until block processing reaches the block's last transaction.
    */
-  private void refreshInvalidated(final BlockReadWriteSets sets, final BlockRun run) {
+  private void refreshInvalidated(
+      final BlockReadWriteSets sets, final BlockRun run, final @Nullable ReplayCauses causes) {
+    long busyNanos = 0;
+    long waitingNanos = 0;
     try {
       while (!sets.isFinished() && sets.blockProcessingAt() < sets.size() - 1) {
+        final long start = System.nanoTime();
         final int position = nextInvalidated(sets);
         if (position < 0) {
+          final long waitStart = System.nanoTime();
           sets.waitForWork();
+          waitingNanos += System.nanoTime() - waitStart;
+          busyNanos += waitStart - start;
         } else {
-          refresh(sets, run, position);
+          refresh(sets, run, position, causes);
+          busyNanos += System.nanoTime() - start;
         }
       }
     } catch (final InterruptedException e) {
       Thread.currentThread().interrupt();
     } catch (final RuntimeException e) {
       LOG.debug("Error refreshing the block's runs", e);
+    } finally {
+      if (causes != null) {
+        causes.refreshWorkerTime(busyNanos, waitingNanos);
+      }
     }
   }
 
@@ -430,20 +450,31 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     return sets.takeInvalidated(sets.blockProcessingAt() + 1);
   }
 
-  private void refresh(final BlockReadWriteSets sets, final BlockRun run, final int position) {
+  private void refresh(
+      final BlockReadWriteSets sets,
+      final BlockRun run,
+      final int position,
+      final @Nullable ReplayCauses causes) {
     final ReadWriteSet invalidated = sets.latest(position);
     // a chain member runs on its predecessor's result, which a refresh on the parent state lacks
     if (invalidated == null
         || !invalidated.refreshable
         || invalidated.context.chainPredecessorAccumulator() != null) {
+      refreshStep(causes, position, RefreshStep.NOT_REFRESHABLE);
       return;
     }
 
     final Map<Address, Map<StorageSlotKey, UInt256>> seeds = sets.seedsFor(position, invalidated);
-    if (seeds == null || sets.blockProcessingAt() >= position) {
+    if (seeds == null) {
+      refreshStep(causes, position, RefreshStep.NO_SEEDS);
+      return;
+    }
+    if (sets.blockProcessingAt() >= position) {
+      refreshStep(causes, position, RefreshStep.REACHED);
       return;
     }
 
+    refreshStep(causes, position, RefreshStep.STARTED);
     sets.refreshStarts();
     final ParallelizedTransactionContext context;
     try {
@@ -461,14 +492,24 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
               seeds);
     } catch (final RuntimeException e) {
       LOG.debug("Error refreshing the run of transaction {}", position, e);
+      refreshStep(causes, position, RefreshStep.FAILED);
       return;
     }
 
     refreshCounter.ifPresent(Counter::inc);
     if (context == null || context.transactionProcessingResult().isInvalid()) {
+      refreshStep(causes, position, RefreshStep.FAILED);
       return;
     }
 
     sets.store(position, ReadWriteSet.of(context, context.seeds()), false);
+    refreshStep(causes, position, RefreshStep.STORED);
+  }
+
+  private static void refreshStep(
+      final @Nullable ReplayCauses causes, final int position, final RefreshStep step) {
+    if (causes != null) {
+      causes.refreshStep(position, step);
+    }
   }
 }
