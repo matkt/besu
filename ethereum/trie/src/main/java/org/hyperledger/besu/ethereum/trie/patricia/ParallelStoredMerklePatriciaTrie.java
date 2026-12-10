@@ -17,6 +17,7 @@ package org.hyperledger.besu.ethereum.trie.patricia;
 import static org.hyperledger.besu.ethereum.trie.CompactEncoding.bytesToPath;
 import static org.hyperledger.besu.ethereum.trie.patricia.DefaultNodeFactory.NB_CHILD;
 
+import org.hyperledger.besu.ethereum.trie.CommitVisitor;
 import org.hyperledger.besu.ethereum.trie.CompactEncoding;
 import org.hyperledger.besu.ethereum.trie.Node;
 import org.hyperledger.besu.ethereum.trie.NodeLoader;
@@ -30,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
@@ -66,7 +68,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   /** Pending updates accumulated between commits. */
   private final Map<K, PendingUpdate<V>> pendingUpdates = new ConcurrentHashMap<>();
 
-  private final ForkJoinPool forkJoinPool;
+  final ForkJoinPool forkJoinPool;
 
   /**
    * Stages a deferred operation for the given key. The function is called with the existing value
@@ -254,17 +256,9 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       pendingUpdates.forEach((k, update) -> entries.add(update.toEntry(bytesToPath(k))));
 
       final CommitCache commitCache = new CommitCache();
-      final Optional<NodeUpdater> maybeCommitCache =
-          maybeNodeUpdater.map(nodeUpdater -> commitCache::store);
+      final boolean shouldCommit = maybeNodeUpdater.isPresent();
 
-      this.root =
-          forkJoinPool.invoke(
-              ForkJoinTask.adapt(
-                  () -> {
-                    final Node<V> updatedRoot = processNode(root, Bytes.EMPTY, 0, entries);
-                    new DirtyNodeHasher<V>(maybeCommitCache).hash(updatedRoot);
-                    return updatedRoot;
-                  }));
+      this.root = updateRoot(entries, shouldCommit ? Optional.of(commitCache) : Optional.empty());
 
       // Persist all nodes to storage if committing
       if (maybeNodeUpdater.isPresent()) {
@@ -278,6 +272,19 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
   }
 
   /**
+   * Applies the updates to the root, and hashes its changed nodes or stores them in the cache.
+   *
+   * @param entries the updates to apply
+   * @param maybeCommitCache the cache to store the changed nodes in, when committing
+   * @return the updated root
+   */
+  Node<V> updateRoot(
+      final List<UpdateEntry<V>> entries, final Optional<CommitCache> maybeCommitCache) {
+    return forkJoinPool.invoke(
+        ForkJoinTask.adapt(() -> processNode(root, Bytes.EMPTY, 0, entries, maybeCommitCache)));
+  }
+
+  /**
    * Processes a node with a list of updates. This is the unified entry point for both root-level
    * and recursive processing. Dispatches based on node type.
    *
@@ -285,25 +292,28 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param location the location of the node
    * @param depth the current depth in the trie
    * @param updates the updates to apply
+   * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated node
    */
   private Node<V> processNode(
       final Node<V> node,
       final Bytes location,
       final int depth,
-      final List<UpdateEntry<V>> updates) {
+      final List<UpdateEntry<V>> updates,
+      final Optional<CommitCache> maybeCommitCache) {
 
     // Load the node if it's a lazy reference
     final Node<V> loadedNode = loadNode(node);
     // Dispatch based on node type
     return switch (loadedNode) {
-      case BranchNode<V> branch -> handleBranchNode(branch, location, depth, updates);
-      case ExtensionNode<V> ext -> handleExtension(ext, location, depth, updates);
-      case LeafNode<V> leaf -> handleLeafNode(leaf, location, depth, updates);
-      case NullNode<V> ignored -> handleNullNode(location, depth, updates);
+      case BranchNode<V> branch ->
+          handleBranchNode(branch, location, depth, updates, maybeCommitCache);
+      case ExtensionNode<V> ext -> handleExtension(ext, location, depth, updates, maybeCommitCache);
+      case LeafNode<V> leaf -> handleLeafNode(leaf, location, depth, updates, maybeCommitCache);
+      case NullNode<V> ignored -> handleNullNode(location, depth, updates, maybeCommitCache);
       case null, default ->
           // Unknown node type: fallback to sequential processing
-          applyUpdatesSequentially(loadedNode, location, updates);
+          applyUpdatesSequentially(loadedNode, location, updates, maybeCommitCache);
     };
   }
 
@@ -315,13 +325,15 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param location the location of the branch node
    * @param depth the current depth in the trie
    * @param updates the updates to apply
+   * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated branch node
    */
   private Node<V> handleBranchNode(
       final BranchNode<V> branchNode,
       final Bytes location,
       final int depth,
-      final List<UpdateEntry<V>> updates) {
+      final List<UpdateEntry<V>> updates,
+      final Optional<CommitCache> maybeCommitCache) {
 
     final int pathDepth = location.size();
 
@@ -356,7 +368,8 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
                 () -> {
                   final Node<V> currentChild = branchWrapper.getPendingChildren().get(nibble);
                   final Node<V> updatedChild =
-                      processNode(currentChild, childLocation, depth, childUpdates);
+                      processNode(
+                          currentChild, childLocation, depth, childUpdates, maybeCommitCache);
                   branchWrapper.setChild(nibble, updatedChild);
                   return null;
                 });
@@ -373,7 +386,8 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       final Bytes childLocation = TrieBytes.append(location, nibble);
 
       final Node<V> currentChild = branchWrapper.getPendingChildren().get(nibble);
-      final Node<V> updatedChild = processNode(currentChild, childLocation, depth, childUpdates);
+      final Node<V> updatedChild =
+          processNode(currentChild, childLocation, depth, childUpdates, maybeCommitCache);
       branchWrapper.setChild(nibble, updatedChild);
     }
 
@@ -381,7 +395,10 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
     forkJoinTasks.forEach(ForkJoinTask::join);
 
     // Apply all child updates
-    return branchWrapper.applyUpdates();
+    final Node<V> newBranch = branchWrapper.applyUpdates();
+    commitOrHashNode(newBranch, location, maybeCommitCache);
+
+    return newBranch;
   }
 
   /**
@@ -392,13 +409,15 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param location the location of the extension node
    * @param depth the current depth in the trie
    * @param updates the updates to apply
+   * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated extension or restructured node
    */
   private Node<V> handleExtension(
       final ExtensionNode<V> extensionNode,
       final Bytes location,
       final int depth,
-      final List<UpdateEntry<V>> updates) {
+      final List<UpdateEntry<V>> updates,
+      final Optional<CommitCache> maybeCommitCache) {
 
     final Bytes extensionPath = extensionNode.getPath();
     final int pathDepth = location.size();
@@ -410,18 +429,32 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
     if (divergenceIndex == extensionPath.size()) {
       final Bytes newLocation = TrieBytes.concat(location, extensionPath);
       final Node<V> newChild =
-          processNode(extensionNode.getChild(), newLocation, depth + extensionPath.size(), updates);
-      return extensionNode.replaceChild(newChild);
+          processNode(
+              extensionNode.getChild(),
+              newLocation,
+              depth + extensionPath.size(),
+              updates,
+              maybeCommitCache);
+
+      final Node<V> newExtension = extensionNode.replaceChild(newChild);
+      commitOrHashNode(newExtension, location, maybeCommitCache);
+      return newExtension;
     }
 
     // Divergence within extension: only expand if we have multiple updates
     if (updates.size() > 1) {
       return expandExtensionToDivergencePoint(
-          extensionNode, extensionPath, location, depth, updates, divergenceIndex);
+          extensionNode,
+          extensionPath,
+          location,
+          depth,
+          updates,
+          maybeCommitCache,
+          divergenceIndex);
     }
 
     // Single update: let visitor handle restructuring (avoids unnecessary expansion)
-    return applyUpdatesSequentially(extensionNode, location, updates);
+    return applyUpdatesSequentially(extensionNode, location, updates, maybeCommitCache);
   }
 
   /**
@@ -433,6 +466,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param location the current location
    * @param depth the current depth
    * @param updates the updates to apply
+   * @param maybeCommitCache optional commit cache
    * @param divergenceIndex the index where updates diverge (already computed)
    * @return the processed and optimized node structure
    */
@@ -442,8 +476,27 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       final Bytes location,
       final int depth,
       final List<UpdateEntry<V>> updates,
+      final Optional<CommitCache> maybeCommitCache,
       final int divergenceIndex) {
 
+    return processNode(
+        expandExtension(extensionNode, extensionPath, divergenceIndex),
+        location,
+        depth,
+        updates,
+        maybeCommitCache);
+  }
+
+  /**
+   * Expands an extension into branches up to the divergence point.
+   *
+   * @param extensionNode the extension to expand
+   * @param extensionPath the path of the extension
+   * @param divergenceIndex the index where updates diverge
+   * @return the top branch of the expanded structure
+   */
+  Node<V> expandExtension(
+      final ExtensionNode<V> extensionNode, final Bytes extensionPath, final int divergenceIndex) {
     final Bytes commonPrefix = extensionPath.slice(0, divergenceIndex);
     final byte divergingNibble = extensionPath.get(divergenceIndex);
     final Bytes remainingSuffix = extensionPath.slice(divergenceIndex + 1);
@@ -470,11 +523,10 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
       children.set(nibble, currentNode);
       currentNode = nodeFactory.createBranch(children, Optional.empty());
     }
-
-    return processNode(currentNode, location, depth, updates);
+    return currentNode;
   }
 
-  private int findDivergencePoint(
+  int findDivergencePoint(
       final List<UpdateEntry<V>> updates, final int baseDepth, final Bytes extensionPath) {
 
     for (int i = 0; i < extensionPath.size(); i++) {
@@ -502,22 +554,24 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param location the location of the node
    * @param depth the current depth in the trie
    * @param updates the updates to apply
+   * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated node (may be a branch if expanded)
    */
   private Node<V> handleLeafNode(
       final LeafNode<V> leaf,
       final Bytes location,
       final int depth,
-      final List<UpdateEntry<V>> updates) {
+      final List<UpdateEntry<V>> updates,
+      final Optional<CommitCache> maybeCommitCache) {
     // Check if parallel processing would be beneficial
     if (updates.size() > 1) {
       // Build a branch incorporating the leaf, then process updates
       final BranchNode<V> branch = buildBranchFromLeaf(leaf);
-      return handleBranchNode(branch, location, depth, updates);
+      return handleBranchNode(branch, location, depth, updates, maybeCommitCache);
     }
 
     // Sequential processing for small update sets or non-diverging updates
-    return applyUpdatesSequentially(leaf, location, updates);
+    return applyUpdatesSequentially(leaf, location, updates, maybeCommitCache);
   }
 
   /**
@@ -527,20 +581,24 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param location the location of the node
    * @param depth the current depth in the trie
    * @param updates the updates to apply
+   * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated node (may be a branch if expanded)
    */
   private Node<V> handleNullNode(
-      final Bytes location, final int depth, final List<UpdateEntry<V>> updates) {
+      final Bytes location,
+      final int depth,
+      final List<UpdateEntry<V>> updates,
+      final Optional<CommitCache> maybeCommitCache) {
 
     // Check if parallel processing would be beneficial
     if (updates.size() > 1) {
       // Build an empty branch, then process updates
       final BranchNode<V> branch = buildEmptyBranch();
-      return handleBranchNode(branch, location, depth, updates);
+      return handleBranchNode(branch, location, depth, updates, maybeCommitCache);
     }
 
     // Sequential processing for small update sets or non-diverging updates
-    return applyUpdatesSequentially(NullNode.instance(), location, updates);
+    return applyUpdatesSequentially(NullNode.instance(), location, updates, maybeCommitCache);
   }
 
   /**
@@ -549,7 +607,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param leaf the existing leaf node to incorporate
    * @return a new branch node with the leaf incorporated
    */
-  private BranchNode<V> buildBranchFromLeaf(final LeafNode<V> leaf) {
+  BranchNode<V> buildBranchFromLeaf(final LeafNode<V> leaf) {
     final List<Node<V>> children = new ArrayList<>(Collections.nCopies(16, NullNode.instance()));
     Optional<V> branchValue = Optional.empty();
 
@@ -576,7 +634,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    *
    * @return a new empty branch node
    */
-  private BranchNode<V> buildEmptyBranch() {
+  BranchNode<V> buildEmptyBranch() {
     final List<Node<V>> children = new ArrayList<>(Collections.nCopies(16, NullNode.instance()));
     return (BranchNode<V>) nodeFactory.createBranch(children, Optional.empty());
   }
@@ -588,9 +646,28 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param depth the depth at which to extract the nibble
    * @return map of nibble -> list of updates
    */
-  private Map<Byte, List<UpdateEntry<V>>> groupUpdatesByNibble(
+  Map<Byte, List<UpdateEntry<V>>> groupUpdatesByNibble(
       final List<UpdateEntry<V>> updates, final int depth) {
     return updates.stream().collect(Collectors.groupingBy(entry -> entry.getNibble(depth)));
+  }
+
+  /**
+   * Commits or hashes a node depending on whether we're committing.
+   *
+   * @param node the node to commit or hash
+   * @param location the storage location of the node
+   * @param maybeCommitCache optional commit cache for storing nodes
+   */
+  private void commitOrHashNode(
+      final Node<V> node, final Bytes location, final Optional<CommitCache> maybeCommitCache) {
+    if (maybeCommitCache.isPresent()) {
+      node.accept(
+          location,
+          new CommitVisitor<>(
+              (loc, hash, value) -> maybeCommitCache.get().store(loc, hash, value)));
+    } else {
+      Objects.requireNonNull(node.getHash());
+    }
   }
 
   /**
@@ -599,11 +676,29 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param node the starting node
    * @param location the location of the node
    * @param updates the updates to apply
+   * @param maybeCommitCache optional commit cache for storing nodes
    * @return the updated node
    */
   private Node<V> applyUpdatesSequentially(
-      final Node<V> node, final Bytes location, final List<UpdateEntry<V>> updates) {
+      final Node<V> node,
+      final Bytes location,
+      final List<UpdateEntry<V>> updates,
+      final Optional<CommitCache> maybeCommitCache) {
+    final Node<V> updatedNode = applyUpdates(node, location, updates);
+    commitOrHashNode(updatedNode, location, maybeCommitCache);
+    return updatedNode;
+  }
 
+  /**
+   * Applies updates one after the other with the put and remove visitors.
+   *
+   * @param node the starting node
+   * @param location the location of the node
+   * @param updates the updates to apply
+   * @return the updated node
+   */
+  Node<V> applyUpdates(
+      final Node<V> node, final Bytes location, final List<UpdateEntry<V>> updates) {
     final int pathOffset = location.size();
     Node<V> updatedNode = node;
 
@@ -705,8 +800,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
    * @param merger non-null for deferred entries; called with the existing leaf value during
    *     traversal
    */
-  private record UpdateEntry<V>(
-      Bytes path, Optional<V> value, Function<Optional<V>, Optional<V>> merger) {
+  record UpdateEntry<V>(Bytes path, Optional<V> value, Function<Optional<V>, Optional<V>> merger) {
     boolean isMerge() {
       return merger != null;
     }
@@ -742,7 +836,7 @@ public class ParallelStoredMerklePatriciaTrie<K extends Bytes, V>
     }
   }
 
-  private static class CommitCache {
+  static class CommitCache {
     private final Map<Bytes, NodeData> cache = new ConcurrentHashMap<>();
 
     void store(final Bytes location, final Bytes32 hash, final Bytes encodedBytes) {

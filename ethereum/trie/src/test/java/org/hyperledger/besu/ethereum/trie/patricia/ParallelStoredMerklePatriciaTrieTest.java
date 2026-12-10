@@ -44,14 +44,25 @@ class ParallelStoredMerklePatriciaTrieTest {
   private ParallelStoredMerklePatriciaTrie<Bytes, Bytes> parallelTrie;
   private StoredMerklePatriciaTrie<Bytes, Bytes> sequentialTrie;
 
+  /** Creates the trie under test with an empty root. */
+  ParallelStoredMerklePatriciaTrie<Bytes, Bytes> createTrie(final NodeLoader nodeLoader) {
+    return new ParallelStoredMerklePatriciaTrie<>(
+        nodeLoader, Function.identity(), Function.identity());
+  }
+
+  /** Creates the trie under test with a stored root. */
+  ParallelStoredMerklePatriciaTrie<Bytes, Bytes> createTrie(
+      final NodeLoader nodeLoader, final Bytes32 rootHash) {
+    return new ParallelStoredMerklePatriciaTrie<>(
+        nodeLoader, rootHash, Function.identity(), Function.identity());
+  }
+
   @BeforeEach
   void setUp() {
     parallelStorage = new KeyValueMerkleStorage(new InMemoryKeyValueStorage());
     sequentialStorage = new KeyValueMerkleStorage(new InMemoryKeyValueStorage());
 
-    parallelTrie =
-        new ParallelStoredMerklePatriciaTrie<>(
-            parallelStorage::get, Function.identity(), Function.identity());
+    parallelTrie = createTrie(parallelStorage::get);
 
     sequentialTrie =
         new StoredMerklePatriciaTrie<>(
@@ -422,11 +433,10 @@ class ParallelStoredMerklePatriciaTrieTest {
     final Map<Bytes, Bytes> parallelNodes = new HashMap<>();
     final Map<Bytes, Bytes> sequentialNodes = new HashMap<>();
     Bytes32 rootHash = StoredMerklePatriciaTrie.EMPTY_TRIE_NODE_HASH;
-    // levels larger than a hashing task, values small enough to embed some nodes in their parent
+    // values small enough to embed some nodes in their parent
     for (int round = 0; round < 4; round++) {
       final ParallelStoredMerklePatriciaTrie<Bytes, Bytes> parallel =
-          new ParallelStoredMerklePatriciaTrie<>(
-              byLocation(parallelNodes), rootHash, Function.identity(), Function.identity());
+          createTrie(byLocation(parallelNodes), rootHash);
       final StoredMerklePatriciaTrie<Bytes, Bytes> sequential =
           new StoredMerklePatriciaTrie<>(
               byLocation(sequentialNodes), rootHash, Function.identity(), Function.identity());
@@ -517,8 +527,7 @@ class ParallelStoredMerklePatriciaTrieTest {
 
     // Create new trie from stored root
     final ParallelStoredMerklePatriciaTrie<Bytes, Bytes> newTrie =
-        new ParallelStoredMerklePatriciaTrie<>(
-            parallelStorage::get, rootHash, Function.identity(), Function.identity());
+        createTrie(parallelStorage::get, rootHash);
 
     for (int i = 0; i < numKeys; i++) {
       assertThat(newTrie.get(keys[i])).isEqualTo(Optional.of(createValue(i)));
@@ -538,8 +547,7 @@ class ParallelStoredMerklePatriciaTrieTest {
     for (int iteration = 0; iteration < 3; iteration++) {
       final MerkleStorage freshStorage = new KeyValueMerkleStorage(new InMemoryKeyValueStorage());
       final ParallelStoredMerklePatriciaTrie<Bytes, Bytes> freshTrie =
-          new ParallelStoredMerklePatriciaTrie<>(
-              freshStorage::get, Function.identity(), Function.identity());
+          createTrie(freshStorage::get);
 
       for (int i = 0; i < numKeys; i++) {
         freshTrie.put(keys[i], createValue(i));

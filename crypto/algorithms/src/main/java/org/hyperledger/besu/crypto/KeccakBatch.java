@@ -63,6 +63,15 @@ public final class KeccakBatch {
   }
 
   /**
+   * Returns how many inputs one SIMD pass hashes, or 0 when inputs are hashed one at a time.
+   *
+   * @return the number of SIMD lanes in use
+   */
+  public static int lanes() {
+    return LANES;
+  }
+
+  /**
    * Number of the first inputs to hash with SIMD: the full groups of {@code lanes}, and the last
    * group too when it fills at least half of the lanes.
    */

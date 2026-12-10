@@ -20,6 +20,7 @@ import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockProcessingExec
 import org.hyperledger.besu.ethereum.rlp.RLP;
 import org.hyperledger.besu.ethereum.trie.common.PatriciaTrieAccountValue;
 import org.hyperledger.besu.ethereum.trie.patricia.ParallelStoredMerklePatriciaTrie;
+import org.hyperledger.besu.ethereum.trie.patricia.PipelinedMerklePatriciaTrie;
 import org.hyperledger.besu.ethereum.trie.patricia.StoredMerklePatriciaTrie;
 
 import java.util.Map;
@@ -57,7 +58,7 @@ import org.openjdk.jmh.infra.Blackhole;
  *
  * <ul>
  *   <li>{@link #stateRoot} commits the changes on Besu's account-trie fork-join pool, which hashes
- *       every node on their paths again.
+ *       every node on their paths again, with the trie named by {@link #trie}.
  *   <li>{@link #preloadWalks} walks to each changed account in a virtual thread of its own, as the
  *       trie preloader does, and checks the hash of every node it loads, as a read from storage
  *       does.
@@ -84,6 +85,9 @@ public class TrieHashingBenchmark {
 
   @Param({"1000"})
   public int touchedAccounts;
+
+  @Param({"parallel", "pipelined"})
+  public String trie;
 
   private final Map<Bytes32, Bytes> nodes = new ConcurrentHashMap<>();
   private Bytes32 rootHash;
@@ -123,18 +127,28 @@ public class TrieHashingBenchmark {
   @Benchmark
   public Bytes32 stateRoot() {
     final int b = nextBlock();
-    final MerkleTrie<Bytes, Bytes> trie =
-        new ParallelStoredMerklePatriciaTrie<>(
+    final MerkleTrie<Bytes, Bytes> blockTrie = blockTrie();
+    for (int i = 0; i < touchedAccounts; i++) {
+      blockTrie.put(blockKeys[b][i], blockValues[b][i]);
+    }
+    blockTrie.commit(DISCARD);
+    return blockTrie.getRootHash();
+  }
+
+  private MerkleTrie<Bytes, Bytes> blockTrie() {
+    return trie.equals("pipelined")
+        ? new PipelinedMerklePatriciaTrie<>(
+            this::loadNode,
+            rootHash,
+            Function.identity(),
+            Function.identity(),
+            BlockProcessingExecutors.accountTrieForkJoinPool())
+        : new ParallelStoredMerklePatriciaTrie<>(
             this::loadNode,
             rootHash,
             Function.identity(),
             Function.identity(),
             BlockProcessingExecutors.accountTrieForkJoinPool());
-    for (int i = 0; i < touchedAccounts; i++) {
-      trie.put(blockKeys[b][i], blockValues[b][i]);
-    }
-    trie.commit(DISCARD);
-    return trie.getRootHash();
   }
 
   @Benchmark

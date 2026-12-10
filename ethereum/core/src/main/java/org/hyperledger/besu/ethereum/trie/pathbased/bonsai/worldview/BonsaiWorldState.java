@@ -37,7 +37,7 @@ import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.cache.PathB
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.frontier.CachingFrontierStorageRootTracker;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.frontier.FrontierRootHashTracker;
 import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.frontier.FrontierStorageRootTracker;
-import org.hyperledger.besu.ethereum.trie.patricia.ParallelStoredMerklePatriciaTrie;
+import org.hyperledger.besu.ethereum.trie.patricia.PipelinedMerklePatriciaTrie;
 import org.hyperledger.besu.ethereum.trie.patricia.StoredMerklePatriciaTrie;
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.account.Account;
@@ -302,7 +302,7 @@ public class BonsaiWorldState extends PathBasedWorldState {
       return new NoOpMerkleTrie<>();
     }
     if (worldStateConfig.isParallelStateRootComputationEnabled()) {
-      return new ParallelStoredMerklePatriciaTrie<>(
+      return new PipelinedMerklePatriciaTrie<>(
           nodeLoader, rootHash, Function.identity(), Function.identity(), forkJoinPool);
     }
     return new StoredMerklePatriciaTrie<>(
