@@ -147,6 +147,22 @@ class ReplayCausesTest {
   }
 
   @Test
+  void theEndOfAnEarlierRunIsNotTheEndOfTheRunningOne() {
+    final ReplayCauses causes = new ReplayCauses(metrics, 1);
+    causes.runStarted(0);
+    causes.runEnded(0);
+    // a late chain runs the transaction again
+    causes.chained(0);
+    causes.runStarted(0);
+    causes.replayed(0, causes.runCause(0, new CompletableFuture<>()));
+
+    causes.executed(0);
+
+    assertThat(runningRuns.values).containsOnly(Map.entry(List.of("after_replay"), 1L));
+    assertThat(runningMicros.values).isEmpty();
+  }
+
+  @Test
   void aWriteThatInvalidatesAStoredReaderIsRemembered() {
     final BlockReadWriteSets sets = new BlockReadWriteSets(3);
     sets.store(1, reader(), true);

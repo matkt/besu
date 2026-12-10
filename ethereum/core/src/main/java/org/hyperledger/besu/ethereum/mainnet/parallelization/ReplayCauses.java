@@ -108,6 +108,8 @@ final class ReplayCauses {
   // written by the workers
   private final AtomicLongArray runStarts;
   private final AtomicLongArray runEnds;
+  // the thread of the transaction's latest run, whose end alone is recorded
+  private final AtomicLongArray runThreads;
   private final AtomicIntegerArray chainMembers;
   // written by block processing, by position
   private final @Nullable Cause[] causes;
@@ -119,6 +121,7 @@ final class ReplayCauses {
     this.metrics = metrics;
     this.runStarts = new AtomicLongArray(size);
     this.runEnds = new AtomicLongArray(size);
+    this.runThreads = new AtomicLongArray(size);
     this.chainMembers = new AtomicIntegerArray(size);
     this.causes = new Cause[size];
     this.takenOverAt = new long[size];
@@ -127,11 +130,15 @@ final class ReplayCauses {
   }
 
   void runStarted(final int position) {
+    runThreads.set(position, Thread.currentThread().threadId());
+    runEnds.set(position, 0);
     runStarts.set(position, System.nanoTime());
   }
 
   void runEnded(final int position) {
-    runEnds.set(position, System.nanoTime());
+    if (runThreads.get(position) == Thread.currentThread().threadId()) {
+      runEnds.set(position, System.nanoTime());
+    }
   }
 
   /** Records that the transaction runs after the one before it in its sender's chain. */
