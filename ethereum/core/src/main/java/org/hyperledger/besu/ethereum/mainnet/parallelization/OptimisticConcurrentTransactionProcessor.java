@@ -628,11 +628,15 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   protected void onRunFinished(
       final int transactionLocation, final ParallelizedTransactionContext context) {}
 
-  /** Called on the worker when a run of the transaction that is no refresh starts. */
-  protected void onRunStarted(final int transactionLocation) {}
+  /**
+   * Called on the worker when a run of the transaction that is no refresh starts.
+   *
+   * @param inChain whether it runs on the state of its chain predecessor
+   */
+  protected void onRunStarted(final int transactionLocation, final boolean inChain) {}
 
   /** Called on the worker when that run ends, with or without a result. */
-  protected void onRunEnded(final int transactionLocation) {}
+  protected void onRunEnded(final int transactionLocation, final boolean inChain) {}
 
   /** Called when the transaction is chained after an earlier one of its sender. */
   protected void onChained(final int transactionLocation) {}
@@ -651,7 +655,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       final @Nullable Map<Address, Map<StorageSlotKey, UInt256>> seeds) {
 
     if (seeds == null) {
-      onRunStarted(transactionLocation);
+      onRunStarted(transactionLocation, previousInChain != null);
     }
     if (maybeParentHeader.isEmpty()) {
       return null;
@@ -761,7 +765,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
     } finally {
       if (ws != null) ws.close();
       if (seeds == null) {
-        onRunEnded(transactionLocation);
+        onRunEnded(transactionLocation, previousInChain != null);
       }
     }
   }

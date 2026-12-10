@@ -201,18 +201,18 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   }
 
   @Override
-  protected void onRunStarted(final int transactionLocation) {
+  protected void onRunStarted(final int transactionLocation, final boolean inChain) {
     final ReplayCauses causes = replayCauses;
     if (causes != null) {
-      causes.runStarted(transactionLocation);
+      causes.runStarted(transactionLocation, inChain);
     }
   }
 
   @Override
-  protected void onRunEnded(final int transactionLocation) {
+  protected void onRunEnded(final int transactionLocation, final boolean inChain) {
     final ReplayCauses causes = replayCauses;
     if (causes != null) {
-      causes.runEnded(transactionLocation);
+      causes.runEnded(transactionLocation, inChain);
     }
   }
 

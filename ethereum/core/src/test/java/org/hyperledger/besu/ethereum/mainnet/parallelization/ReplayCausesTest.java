@@ -53,7 +53,7 @@ class ReplayCausesTest {
   @Test
   void theRunStateTellsWhyBlockProcessingTakesNoResult() {
     final ReplayCauses causes = new ReplayCauses(metrics, 8);
-    causes.runStarted(3);
+    causes.runStarted(3, false);
     causes.chained(4);
     final CompletableFuture<ParallelizedTransactionContext> failed = new CompletableFuture<>();
     failed.completeExceptionally(new IllegalStateException("run failed"));
@@ -77,7 +77,7 @@ class ReplayCausesTest {
   @Test
   void aLateChainMemberWaitsAlthoughItsRunAloneStarted() {
     final ReplayCauses causes = new ReplayCauses(metrics, 1);
-    causes.runStarted(0);
+    causes.runStarted(0, false);
 
     causes.chained(0);
 
@@ -130,12 +130,12 @@ class ReplayCausesTest {
   @Test
   void aRunningRunThatEndsDuringItsReplayCountsWhatWaitingForItSaves() {
     final ReplayCauses causes = new ReplayCauses(metrics, 2);
-    causes.runStarted(0);
-    causes.runStarted(1);
+    causes.runStarted(0, false);
+    causes.runStarted(1, false);
     causes.replayed(0, causes.runCause(0, new CompletableFuture<>()));
     causes.replayed(1, causes.runCause(1, new CompletableFuture<>()));
 
-    causes.runEnded(0);
+    causes.runEnded(0, false);
     causes.executed(0);
     causes.executed(1);
 
@@ -147,19 +147,34 @@ class ReplayCausesTest {
   }
 
   @Test
-  void theEndOfAnEarlierRunIsNotTheEndOfTheRunningOne() {
+  void theRunAloneOfAChainedTransactionIsNotItsRun() {
     final ReplayCauses causes = new ReplayCauses(metrics, 1);
-    causes.runStarted(0);
-    causes.runEnded(0);
-    // a late chain runs the transaction again
     causes.chained(0);
-    causes.runStarted(0);
+    // the run alone was queued before the late chain replaced it
+    causes.runStarted(0, false);
+    causes.runEnded(0, false);
+    assertThat(causes.runCause(0, new CompletableFuture<>())).isEqualTo(Cause.CHAIN_WAITING);
+
+    causes.runStarted(0, true);
+    causes.replayed(0, causes.runCause(0, new CompletableFuture<>()));
+    causes.executed(0);
+
+    assertThat(runningRuns.values).containsOnly(Map.entry(List.of("after_replay"), 1L));
+    assertThat(runningMicros.values).isEmpty();
+  }
+
+  @Test
+  void anEarlierEndIsNotTheEndOfTheRunningRun() {
+    final ReplayCauses causes = new ReplayCauses(metrics, 1);
+    causes.runStarted(0, false);
+    causes.runEnded(0, false);
+    causes.chained(0);
+    causes.runStarted(0, true);
     causes.replayed(0, causes.runCause(0, new CompletableFuture<>()));
 
     causes.executed(0);
 
     assertThat(runningRuns.values).containsOnly(Map.entry(List.of("after_replay"), 1L));
-    assertThat(runningMicros.values).isEmpty();
   }
 
   @Test
