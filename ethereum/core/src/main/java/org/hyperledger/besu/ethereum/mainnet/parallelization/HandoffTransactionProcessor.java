@@ -24,7 +24,11 @@ import org.hyperledger.besu.ethereum.mainnet.MainnetTransactionProcessor;
 import org.hyperledger.besu.ethereum.mainnet.block.access.list.BlockAccessList.BlockAccessListBuilder;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.RawWrite;
 import org.hyperledger.besu.ethereum.mainnet.parallelization.BlockReadWriteSets.ReadWriteSet;
+import org.hyperledger.besu.ethereum.mainnet.parallelization.ReplayCauses.Cause;
 import org.hyperledger.besu.ethereum.processing.TransactionProcessingResult;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.account.BonsaiAccount;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.PathBasedWorldState;
+import org.hyperledger.besu.ethereum.trie.pathbased.bonsai.worldview.accumulator.PathBasedWorldStateUpdateAccumulator;
 import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
@@ -37,6 +41,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -77,11 +82,13 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   private final Optional<Executor> refreshExecutor;
   private final Optional<Counter> refreshCounter;
   private final Optional<Counter> refreshedTransactionCounter;
+  private final Optional<ReplayCauses.Metrics> replayCauseMetrics;
 
   private volatile @Nullable BlockReadWriteSets readWriteSets;
   // the read/write set each run stored, which a refresh replaces among the latest ones
   @VisibleForTesting volatile @Nullable AtomicReferenceArray<ReadWriteSet> runReadWriteSets;
   private volatile @Nullable BlockRun blockRun;
+  private volatile @Nullable ReplayCauses replayCauses;
 
   /**
    * Creates the processor of one block.
@@ -97,10 +104,25 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
       final Optional<Executor> refreshExecutor,
       final Optional<Counter> refreshCounter,
       final Optional<Counter> refreshedTransactionCounter) {
+    this(
+        transactionProcessor,
+        refreshExecutor,
+        refreshCounter,
+        refreshedTransactionCounter,
+        Optional.empty());
+  }
+
+  HandoffTransactionProcessor(
+      final MainnetTransactionProcessor transactionProcessor,
+      final Optional<Executor> refreshExecutor,
+      final Optional<Counter> refreshCounter,
+      final Optional<Counter> refreshedTransactionCounter,
+      final Optional<ReplayCauses.Metrics> replayCauseMetrics) {
     super(transactionProcessor);
     this.refreshExecutor = refreshExecutor;
     this.refreshCounter = refreshCounter;
     this.refreshedTransactionCounter = refreshedTransactionCounter;
+    this.replayCauseMetrics = replayCauseMetrics;
   }
 
   @Override
@@ -129,6 +151,10 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     runReadWriteSets = new AtomicReferenceArray<>(transactions.size());
     readWriteSets = sets;
     blockRun = run;
+    replayCauses =
+        replayCauseMetrics
+            .map(metrics -> new ReplayCauses(metrics, transactions.size()))
+            .orElse(null);
 
     super.runAsyncBlock(
         protocolContext,
@@ -175,6 +201,30 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   }
 
   @Override
+  protected void onRunStarted(final int transactionLocation) {
+    final ReplayCauses causes = replayCauses;
+    if (causes != null) {
+      causes.runStarted(transactionLocation);
+    }
+  }
+
+  @Override
+  protected void onRunEnded(final int transactionLocation) {
+    final ReplayCauses causes = replayCauses;
+    if (causes != null) {
+      causes.runEnded(transactionLocation);
+    }
+  }
+
+  @Override
+  protected void onChained(final int transactionLocation) {
+    final ReplayCauses causes = replayCauses;
+    if (causes != null) {
+      causes.chained(transactionLocation);
+    }
+  }
+
+  @Override
   public Optional<TransactionProcessingResult> getProcessingResult(
       final MutableWorldState worldState,
       final Address miningBeneficiary,
@@ -203,8 +253,12 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
 
     sets.blockProcessingReached(transactionLocation);
     final ReadWriteSet latest = sets.latest(transactionLocation);
-    final ParallelizedTransactionContext runResult =
-        finishedRun(transaction, takeOverRuns(transactionLocation));
+    final CompletableFuture<ParallelizedTransactionContext> takenOver =
+        takeOverRuns(transactionLocation);
+    final ReplayCauses causes = replayCauses;
+    // read before the run is stopped
+    final Cause runCause = causes == null ? null : causes.runCause(transactionLocation, takenOver);
+    final ParallelizedTransactionContext runResult = finishedRun(transaction, takenOver);
     // Taken out so that the block doesn't hold every run's accumulators until it ends. A run
     // stores its set before its future completes, so the set of a finished run is there.
     final AtomicReferenceArray<ReadWriteSet> runs = runReadWriteSets;
@@ -230,6 +284,9 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     }
 
     if (runResult == null) {
+      if (causes != null) {
+        causes.replayed(transactionLocation, runCause);
+      }
       return Optional.empty();
     }
 
@@ -243,9 +300,48 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
             conflictingButCachedTransactionCounter);
     if (result.isPresent()) {
       sets.reportTaken(transactionLocation, runReadWriteSet(storedRun, runResult));
+    } else if (causes != null) {
+      causes.replayed(
+          transactionLocation,
+          conflictCause(
+              worldState, miningBeneficiary, transaction, transactionLocation, runResult, latest));
     }
 
     return result;
+  }
+
+  // why block processing rejected the run's result, after it did
+  private Cause conflictCause(
+      final MutableWorldState worldState,
+      final Address miningBeneficiary,
+      final Transaction transaction,
+      final int transactionLocation,
+      final ParallelizedTransactionContext runResult,
+      final @Nullable ReadWriteSet latest) {
+    if (runResult.transactionProcessingResult().isInvalid()) {
+      return Cause.INVALID;
+    }
+    if (runResult.chainPredecessorAccumulator() != null) {
+      return Cause.CHAINED_CONFLICT;
+    }
+
+    @SuppressWarnings("unchecked")
+    final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator =
+        (PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount>)
+            ((PathBasedWorldState) worldState).updater();
+    if (TransactionCollisionDetector.hasAccountCollision(
+        transaction, miningBeneficiary, runResult, blockAccumulator)) {
+      return Cause.ACCOUNT_CONFLICT;
+    }
+    if (latest != null && latest.refreshed) {
+      return Cause.REFRESH_REJECTED;
+    }
+
+    final BlockReadWriteSets sets = readWriteSets;
+    if (sets == null || !sets.wasInvalidated(transactionLocation)) {
+      return Cause.STORAGE_UNSEEN;
+    }
+    return sets.refreshesUsedUp() ? Cause.STORAGE_NO_REFRESH_LEFT : Cause.STORAGE_NOT_REFRESHED;
   }
 
   // the read/write set the run stored, which a refresh may have replaced among the latest ones
@@ -258,6 +354,11 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
 
   @Override
   public void onExecutedSequentially(final int location, final WorldUpdater transactionUpdater) {
+    final ReplayCauses causes = replayCauses;
+    if (causes != null) {
+      causes.executed(location);
+    }
+
     final BlockReadWriteSets sets = readWriteSets;
     if (sets == null) {
       return;
@@ -282,6 +383,7 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
   @Override
   public void abort() {
     final BlockReadWriteSets sets = readWriteSets;
+    final ReplayCauses causes = replayCauses;
     if (sets != null) {
       sets.finish();
     }
@@ -289,7 +391,11 @@ public class HandoffTransactionProcessor extends OptimisticConcurrentTransaction
     readWriteSets = null;
     runReadWriteSets = null;
     blockRun = null;
+    replayCauses = null;
     super.abort();
+    if (sets != null && causes != null) {
+      causes.report(sets);
+    }
   }
 
   /**

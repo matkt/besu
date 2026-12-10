@@ -64,6 +64,7 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
   private final Optional<Counter> conflictingButCachedTransactionCounter;
   private final Optional<Counter> refreshCounter;
   private final Optional<Counter> refreshedTransactionCounter;
+  private final ReplayCauses.Metrics replayCauseMetrics;
 
   public MainnetParallelBlockProcessor(
       final MainnetTransactionProcessor transactionProcessor,
@@ -152,6 +153,8 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
                 "refreshed_transactions_counter",
                 "Counter for the number of transactions whose repeated speculative run was used"
                     + " during block processing"));
+
+    this.replayCauseMetrics = ReplayCauses.Metrics.create(metricsSystem);
   }
 
   @Override
@@ -223,7 +226,11 @@ public class MainnetParallelBlockProcessor extends MainnetBlockProcessor {
     } else {
       parallelProcessor =
           new HandoffTransactionProcessor(
-              transactionProcessor, refreshExecutor, refreshCounter, refreshedTransactionCounter);
+              transactionProcessor,
+              refreshExecutor,
+              refreshCounter,
+              refreshedTransactionCounter,
+              Optional.of(replayCauseMetrics));
     }
 
     parallelProcessor.runAsyncBlock(

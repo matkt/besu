@@ -214,6 +214,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
         for (final int member : chain) {
           futures[member] = new CompletableFuture<>();
           chainFutures.add(futures[member]);
+          if (member != i) {
+            onChained(member);
+          }
         }
         executor.execute(
             () ->
@@ -353,6 +356,7 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
                   new CompletableFuture<>();
               lateChainFutures.set(chain.get(k), future);
               chainFutures.add(future);
+              onChained(chain.get(k));
             }
             chainFutures
                 .get(0)
@@ -624,6 +628,15 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
   protected void onRunFinished(
       final int transactionLocation, final ParallelizedTransactionContext context) {}
 
+  /** Called on the worker when a run of the transaction that is no refresh starts. */
+  protected void onRunStarted(final int transactionLocation) {}
+
+  /** Called on the worker when that run ends, with or without a result. */
+  protected void onRunEnded(final int transactionLocation) {}
+
+  /** Called when the transaction is chained after an earlier one of its sender. */
+  protected void onChained(final int transactionLocation) {}
+
   private ParallelizedTransactionContext runTransaction(
       final ProtocolContext protocolContext,
       final BlockHeader blockHeader,
@@ -637,6 +650,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       final PathBasedWorldStateUpdateAccumulator<?> previousInChain,
       final @Nullable Map<Address, Map<StorageSlotKey, UInt256>> seeds) {
 
+    if (seeds == null) {
+      onRunStarted(transactionLocation);
+    }
     if (maybeParentHeader.isEmpty()) {
       return null;
     }
@@ -744,6 +760,9 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
       return null;
     } finally {
       if (ws != null) ws.close();
+      if (seeds == null) {
+        onRunEnded(transactionLocation);
+      }
     }
   }
 

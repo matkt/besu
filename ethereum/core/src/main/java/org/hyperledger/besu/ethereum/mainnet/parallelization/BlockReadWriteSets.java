@@ -217,6 +217,8 @@ final class BlockReadWriteSets {
   private final Map<Cell, SlotHistory> slots = new HashMap<>();
   private final Set<Address> untrackedAccounts = new HashSet<>();
   private final BitSet invalidated;
+  // every position a write invalidated, which settling it does not clear
+  private final BitSet everInvalidated;
   private int refreshesStarted;
 
   private final ConcurrentLinkedQueue<Report> reported = new ConcurrentLinkedQueue<>();
@@ -231,6 +233,7 @@ final class BlockReadWriteSets {
     this.indexedWrites = new Write[size][];
     this.executed = new boolean[size];
     this.invalidated = new BitSet(size);
+    this.everInvalidated = new BitSet(size);
   }
 
   int size() {
@@ -360,6 +363,20 @@ final class BlockReadWriteSets {
 
       invalidated.clear(position);
       return position;
+    }
+  }
+
+  /** Whether a write invalidated a read/write set stored for the position. */
+  boolean wasInvalidated(final int position) {
+    synchronized (lock) {
+      return everInvalidated.get(position);
+    }
+  }
+
+  /** Whether the block started all the refreshes it may. */
+  boolean refreshesUsedUp() {
+    synchronized (lock) {
+      return refreshesStarted >= MAX_REFRESHES_PER_BLOCK;
     }
   }
 
@@ -542,6 +559,7 @@ final class BlockReadWriteSets {
       return;
     }
 
+    everInvalidated.set(position);
     invalidated.set(position);
     changed.release();
   }

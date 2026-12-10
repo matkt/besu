@@ -132,6 +132,22 @@ public class TransactionCollisionDetector {
   }
 
   /**
+   * Whether a run alone collides on an account rather than on a slot: the block changed an account
+   * it used in a way no carry-over covers, which a refresh would collide on too.
+   */
+  static boolean hasAccountCollision(
+      final Transaction transaction,
+      final Address miningBeneficiary,
+      final ParallelizedTransactionContext context,
+      final PathBasedWorldStateUpdateAccumulator<? extends BonsaiAccount> blockAccumulator) {
+    final PathBasedWorldStateUpdateAccumulator<?> transactionAccumulator =
+        context.transactionAccumulator();
+    return wouldDropBeneficiaryDeletion(transactionAccumulator, blockAccumulator, miningBeneficiary)
+        || carryOverRunAlone(transaction, transactionAccumulator, blockAccumulator, false)
+            .isEmpty();
+  }
+
+  /**
    * Whether the block holds, in each slot a refresh read, the value the refresh started from. A
    * slot the block has no entry for is still at the parent's value.
    */
