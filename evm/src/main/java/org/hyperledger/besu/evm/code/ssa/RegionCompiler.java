@@ -50,7 +50,8 @@ final class RegionCompiler {
   private static final ClassDesc WORD = ClassDesc.of(UInt256.class.getName());
   private static final MethodTypeDesc SIGNATURE =
       MethodTypeDesc.of(CD_void, WORD.arrayType(), FRAME);
-  private static final MethodTypeDesc BINARY = MethodTypeDesc.of(WORD, WORD, WORD);
+  // invokevirtual consumes the left operand as its receiver, not as a descriptor parameter.
+  private static final MethodTypeDesc BINARY = MethodTypeDesc.of(WORD, WORD);
 
   private RegionCompiler() {}
 
