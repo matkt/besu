@@ -35,6 +35,7 @@ import org.hyperledger.besu.evm.operation.InvalidOperation;
 import org.hyperledger.besu.evm.operation.JumpDestOperation;
 import org.hyperledger.besu.evm.operation.Operation;
 import org.hyperledger.besu.evm.operation.SwapNOperation;
+import org.hyperledger.besu.evm.v2.operation.InvalidOperationV2;
 
 import java.math.BigInteger;
 import java.util.ArrayDeque;
@@ -83,6 +84,19 @@ public final class EvmToSsa {
    */
   public static SsaProgram convert(final Code code, final EVM evm) {
     return new EvmToSsa(code, evm).build();
+  }
+
+  // A compiled region never crosses a branch. Its entry definitions are actual runtime stack
+  // parameters, even when reached via a dynamic jump that whole-program analysis cannot resolve.
+  static Block region(
+      final Code code, final EVM evm, final int start, final int end, final int inputs) {
+    final EvmToSsa converter = new EvmToSsa(code, evm);
+    final BlockBuilder block = converter.new BlockBuilder(start, inputs);
+    while (block.pc < end) {
+      final int opcode = Byte.toUnsignedInt(converter.bytecode[block.pc]);
+      block.pc += block.translateInstruction(converter.operations[opcode]);
+    }
+    return block.freeze();
   }
 
   private SsaProgram build() {
@@ -158,7 +172,9 @@ public final class EvmToSsa {
           return;
         }
         final Operation operation = operations[opcode];
-        if (operation == null || operation instanceof InvalidOperation) {
+        if (operation == null
+            || operation instanceof InvalidOperation
+            || operation instanceof InvalidOperationV2) {
           instructions.add(new Instruction(pc, opcode, "INVALID", List.of(), Optional.empty()));
           return;
         }

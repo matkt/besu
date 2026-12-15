@@ -18,6 +18,7 @@ import static org.hyperledger.besu.evm.operation.PushOperation.PUSH_BASE;
 import static org.hyperledger.besu.evm.operation.SwapOperation.SWAP_BASE;
 
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.evm.code.ssa.SsaJit;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.frame.MessageFrame.State;
@@ -196,6 +197,7 @@ public class EVM {
   private final boolean enableOsaka;
 
   private final JumpDestOnlyCodeCache jumpDestOnlyCodeCache;
+  private final SsaJit ssaJit;
 
   /**
    * Instantiates a new Evm.
@@ -216,6 +218,7 @@ public class EVM {
     this.evmConfiguration = evmConfiguration;
     this.evmSpecVersion = evmSpecVersion;
     this.jumpDestOnlyCodeCache = new JumpDestOnlyCodeCache(evmConfiguration);
+    this.ssaJit = Boolean.getBoolean("besu.evm.ssaJit") ? new SsaJit() : null;
 
     enableConstantinople = EvmSpecVersion.CONSTANTINOPLE.ordinal() <= evmSpecVersion.ordinal();
     enableShanghai = EvmSpecVersion.SHANGHAI.ordinal() <= evmSpecVersion.ordinal();
@@ -316,10 +319,21 @@ public class EVM {
     Operation[] operationArray = operations.getOperations();
     final boolean tracingEnabled = frame.traceOperations();
     final OperationTracer operationTracer = frame.getOperationTracer();
+    final SsaJit.Program compiled =
+        ssaJit == null || tracingEnabled ? null : ssaJit.lookup(this, frame.getCode());
     while (frame.getState() == MessageFrame.State.CODE_EXECUTING) {
       Operation currentOperation;
       int opcode;
       int pc = frame.getPC();
+      if (compiled != null) {
+        final SsaJit.Region region =
+            compiled.at(pc, frame.getRemainingGas(), frame.stackSize(), frame.getMaxStackSize());
+        if (region != null) {
+          frame.setPC(region.execute(frame));
+          frame.decrementRemainingGas(region.gas());
+          continue;
+        }
+      }
       if (pc < code.length) {
         opcode = code[pc] & 0xff;
         currentOperation = operationArray[opcode];
@@ -577,7 +591,18 @@ public class EVM {
     int sp = frame.stackTopV2();
     int pc = frame.getPC();
     long gas = frame.getRemainingGas();
+    final SsaJit.Program compiled = ssaJit == null ? null : ssaJit.lookup(this, frame.getCode());
     while (true) {
+      if (compiled != null) {
+        final SsaJit.Region region = compiled.at(pc, gas, sp, MessageFrame.DEFAULT_MAX_STACK_SIZE);
+        if (region != null) {
+          frame.setTopV2(sp);
+          pc = region.execute(frame);
+          sp = frame.stackTopV2();
+          gas -= region.gas();
+          continue;
+        }
+      }
       final int opcode = pc < code.length ? code[pc] & 0xff : 0;
       // the stack top, disguised differently for each case; see STACK_TOP_BIASES
       final int base = sp ^ STACK_TOP_BIASES[opcode];
