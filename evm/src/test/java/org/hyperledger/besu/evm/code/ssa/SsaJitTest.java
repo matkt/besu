@@ -23,6 +23,7 @@ import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.Code;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.MainnetEVMs;
+import org.hyperledger.besu.evm.UInt256;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
 import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.internal.EvmConfiguration;
@@ -163,7 +164,7 @@ class SsaJitTest {
     assertThat(program.at(2, 19, 1024, 1024)).isNull();
     final MessageFrame frame = frame(evm, code, Bytes.EMPTY, 19, NO_TRACING);
     if (v2) {
-      RegionCompiler.pushV2(frame, org.hyperledger.besu.evm.UInt256.fromInt(6));
+      RegionCompiler.pushV2(frame, UInt256.fromInt(6));
     } else {
       frame.pushStackItem(Bytes.of(6));
     }
@@ -219,6 +220,31 @@ class SsaJitTest {
         assertThat(run(jit, code, Bytes32.ZERO, gas, NO_TRACING))
             .as("%s at gas %d", hex, gas)
             .isEqualTo(run(baseline, code, Bytes32.ZERO, gas, NO_TRACING));
+      }
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void compiledRegionsPassResultsThroughMemoryAndAcrossSizeLimits(final boolean v2) {
+    final EVM baseline = evm(v2, false);
+    final EVM jit = evm(v2, true);
+    final String recurrence = "600302600701".repeat(32);
+    final Bytes32 input = Bytes32.leftPad(Bytes.of(11));
+    for (final String hex :
+        List.of(
+            "5f35" + recurrence + RETURN_WORD,
+            "600b" + recurrence + RETURN_WORD,
+            "5f35" + recurrence + "5f525f51" + recurrence + RETURN_WORD,
+            "5f35600302600790035a015f5260205ff3",
+            "5f3560030260079003808101905000",
+            "5f".repeat(1022) + "5b600160026003010100")) {
+      final Code code = warm(jit, hex);
+      final Outcome expected = run(baseline, code, input, 50000, NO_TRACING);
+      assertThat(run(jit, code, input, 50000, NO_TRACING)).isEqualTo(expected);
+      if (hex.startsWith("5f35" + recurrence + RETURN_WORD)) {
+        assertThat(expected.output().size()).isEqualTo(32);
+        assertThat(expected.output().isZero()).isFalse();
       }
     }
   }

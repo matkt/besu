@@ -1,4 +1,43 @@
-# Inspect EVM stack dependencies
+# EVM stack SSA and experimental region JIT
+
+The interpreter is the default. To opt in, set the JVM property **before**
+creating the EVM, for example on a local replay node built from this branch:
+
+```sh
+JAVA_TOOL_OPTIONS="-Dbesu.evm.ssaJit=true" bin/besu --help
+```
+
+Replace `--help` with the usual replay arguments. Remove the property and
+restart to return to the baseline. This is experimental consensus-sensitive
+code. Validate it against the same chain data and state roots before considering
+production use.
+
+## Execution path
+
+On the 32nd untraced visit to a code hash, Besu scans the code for straight-line
+regions containing arithmetic. Each candidate is lifted to SSA with parameters
+for its live-in stack words. Its JVM method uses locals for SSA names, folds
+literal expressions and omits dead calculations. The JDK 25 class-file API
+defines a hidden class; HotSpot decides when to compile its methods to native
+code. The cache is local to each EVM and holds up to 256 code hashes. A code
+byte comparison guards reuse.
+
+- Both interpreter loops can execute regions. Supported instructions are
+  complete `PUSH0`–`PUSH32`, `POP`, `DUP1`–`DUP16`, `SWAP1`–`SWAP16`,
+  `ADD`, `SUB`, `MUL`, `DIV`, `SDIV`, `MOD`, `SMOD`, `AND`, `OR`, `XOR`,
+  `SHL`, `SHR` and `SAR` when defined by the fork.
+- Regions contain 5–64 instructions and never cross control flow, memory,
+  storage, `GAS`, calls or any other unlisted opcode. The interpreter handles
+  those opcodes and can re-enter compiled code at another region boundary.
+  No calls are speculated or reordered.
+- The stack input count, peak growth and original gas cost are checked before
+  entry. A failed guard falls back at the original PC so that the interpreter
+  reports the exact exceptional halt. Tracing always uses the interpreter.
+- To bound compilation, code longer than 32 KiB is interpreted and at most
+  32 regions are compiled per contract. Compilation is synchronous on the
+  threshold visit. Failed compilation leaves the original interpreter in use.
+
+## Inspecting the graph
 
 `EvmToSsa.convert(code, evm)` lifts bytecode into an immutable control-flow graph
 without executing it, loading world state or registering an execution hook. Use
@@ -40,15 +79,19 @@ This graph can contain cycles. Single-input phis are deliberately not folded.
   analysis limitation, not a verdict on contract validity.
 - Stack independence is not execution independence. The graph preserves
   source order but does not model memory aliasing, state, gas, exceptions or
-  call effects as SSA values. It is neither a JIT nor a scheduler.
+  call effects as SSA values. The JIT only consumes local, pure regions and
+  never assumes the whole-program graph is complete.
 
 ## Verification (JDK 25)
 
 ```sh
-./gradlew :evm:test --tests '*EvmToSsaTest' :evm:spotlessCheck
+./gradlew :evm:test --tests '*code.ssa.*' :evm:spotlessCheck
 ./gradlew :evm:jmh -Pincludes=EvmToSsaBenchmark -PgcProfiler=true
+./gradlew :evm:jmh -Pincludes=SsaExecutionBenchmark -PgcProfiler=true
 ```
 
-JMH measures conversion of a straight-line arithmetic program, a conditional
-join and a loop using an existing `Code` object. It does not measure transaction
-throughput or claim a speedup for block execution.
+`EvmToSsaBenchmark` times graph construction. `SsaExecutionBenchmark` compares
+full warmed calls (including frame creation) with the JIT disabled and enabled,
+on both stacks. It exercises dynamic calldata, constants and an ineligible
+program to expose lookup overhead. These microbenchmarks exclude compilation
+latency and do not measure block import throughput.
