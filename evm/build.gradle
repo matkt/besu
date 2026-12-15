@@ -78,3 +78,8 @@ publishing {
     }
   }
 }
+
+test {
+  // lets the JIT tests check that compiled regions ran
+  systemProperty 'besu.evm.ssaJit.stats', 'true'
+}

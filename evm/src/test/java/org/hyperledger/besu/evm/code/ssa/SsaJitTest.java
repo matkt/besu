@@ -50,6 +50,21 @@ class SsaJitTest {
   private static final String PROPERTY = "besu.evm.ssaJit";
   private static final String RETURN_WORD = "5f5260205ff3";
   private static final String EXPRESSION = "5f3560030260079003";
+  private static final List<String> OPCODES =
+      List.of("01", "02", "03", "04", "05", "06", "07", "16", "17", "18", "1b", "1c", "1d");
+  // Zero, small values, shift amounts around 256, signed limits and -1, -2.
+  private static final List<String> EDGES =
+      List.of(
+          "00",
+          "01",
+          "02",
+          "ff",
+          "0100",
+          "0101",
+          "7f" + "ff".repeat(31),
+          "80" + "00".repeat(31),
+          "ff".repeat(31) + "fe",
+          "ff".repeat(32));
 
   private static EVM evm(final boolean v2, final boolean jit) {
     final String previous = System.setProperty(PROPERTY, Boolean.toString(jit));
@@ -182,8 +197,8 @@ class SsaJitTest {
     final EVM baseline = evm(v2, false);
     final EVM jit = evm(v2, true);
     final Random random = new Random(314159);
-    for (final String op :
-        List.of("01", "02", "03", "04", "05", "06", "07", "16", "17", "18", "1b", "1c", "1d")) {
+    final long regions = SsaJitStats.REGIONS_RUN.sum();
+    for (final String op : OPCODES) {
       // Two calldata words, one dynamic operation and one constant expression, then merge.
       final Code code = warm(jit, "5f35602035" + op + "60036007" + op + "1800");
       for (int i = 0; i < 20; i++) {
@@ -199,6 +214,34 @@ class SsaJitTest {
             .isEqualTo(run(baseline, code, data, 1000, NO_TRACING));
       }
     }
+    assertRegionsRan(regions, OPCODES.size() * 20L);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void matchesBothInterpretersOnEdgeOperands(final boolean v2) {
+    final EVM baseline = evm(v2, false);
+    final EVM jit = evm(v2, true);
+    final long regions = SsaJitStats.REGIONS_RUN.sum();
+    for (final String op : OPCODES) {
+      final Code code = warm(jit, "5f35602035" + op + "60036007" + op + "1800");
+      for (final String a : EDGES) {
+        for (final String b : EDGES) {
+          final Bytes data =
+              Bytes.concatenate(
+                  Bytes32.leftPad(Bytes.fromHexString(a)), Bytes32.leftPad(Bytes.fromHexString(b)));
+          assertThat(run(jit, code, data, 1000, NO_TRACING))
+              .as("opcode %s, words %s and %s", op, a, b)
+              .isEqualTo(run(baseline, code, data, 1000, NO_TRACING));
+        }
+      }
+    }
+    assertRegionsRan(regions, (long) OPCODES.size() * EDGES.size() * EDGES.size());
+  }
+
+  private static void assertRegionsRan(final long before, final long expected) {
+    assertThat(SsaJitStats.ENABLED).as("tests run with -Dbesu.evm.ssaJit.stats=true").isTrue();
+    assertThat(SsaJitStats.REGIONS_RUN.sum() - before).isGreaterThanOrEqualTo(expected);
   }
 
   @ParameterizedTest
@@ -231,6 +274,7 @@ class SsaJitTest {
     final EVM jit = evm(v2, true);
     final String recurrence = "600302600701".repeat(32);
     final Bytes32 input = Bytes32.leftPad(Bytes.of(11));
+    final long regions = SsaJitStats.REGIONS_RUN.sum();
     for (final String hex :
         List.of(
             "5f35" + recurrence + RETURN_WORD,
@@ -247,6 +291,7 @@ class SsaJitTest {
         assertThat(expected.output().isZero()).isFalse();
       }
     }
+    assertRegionsRan(regions, 6);
   }
 
   @ParameterizedTest

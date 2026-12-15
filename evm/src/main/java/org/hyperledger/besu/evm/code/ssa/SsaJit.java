@@ -36,13 +36,24 @@ import org.slf4j.LoggerFactory;
  */
 public final class SsaJit {
   private static final Logger LOG = LoggerFactory.getLogger(SsaJit.class);
-  static final int HOT_THRESHOLD = 32;
+  static final int HOT_THRESHOLD = Integer.getInteger("besu.evm.ssaJit.threshold", 32);
   private static final int MAX_CODE_BYTES = 32_768;
   private static final int MAX_REGIONS = 32;
   private static final int MAX_INSTRUCTIONS = 64;
   private static final int MIN_INSTRUCTIONS = 5;
 
-  private final Cache<Hash, Site> sites = Caffeine.newBuilder().maximumSize(256).build();
+  private final Cache<Hash, Site> sites =
+      SsaJitStats.ENABLED
+          ? Caffeine.newBuilder()
+              .maximumSize(256)
+              .<Hash, Site>removalListener(
+                  (hash, site, cause) -> {
+                    if (cause.wasEvicted()) {
+                      SsaJitStats.EVICTED.increment();
+                    }
+                  })
+              .build()
+          : Caffeine.newBuilder().maximumSize(256).build();
 
   private static final class Site {
     final AtomicInteger visits = new AtomicInteger();
@@ -61,16 +72,29 @@ public final class SsaJit {
     if (code.getSize() < MIN_INSTRUCTIONS || code.getSize() > MAX_CODE_BYTES) {
       return null;
     }
+    if (SsaJitStats.ENABLED) {
+      SsaJitStats.LOOKUPS.increment();
+    }
     final Site site = sites.get(code.getCodeHash(), ignored -> new Site());
     Program program = site.program;
     if (program == null && site.visits.incrementAndGet() == HOT_THRESHOLD) {
+      final long start = System.nanoTime();
       try {
         final List<Span> spans = scan(code, evm);
         program = spans.isEmpty() ? Program.EMPTY : RegionCompiler.compile(evm, code, spans);
+        if (SsaJitStats.ENABLED) {
+          (program == Program.EMPTY ? SsaJitStats.NO_REGION : SsaJitStats.COMPILED).increment();
+        }
       } catch (final ReflectiveOperationException | RuntimeException | LinkageError failure) {
         // No frame has been touched. Never retry an invocation after it has begun mutating a frame.
         LOG.debug("SSA compilation failed; interpreting {}", code.getCodeHash(), failure);
         program = Program.EMPTY;
+        if (SsaJitStats.ENABLED) {
+          SsaJitStats.FAILED.increment();
+        }
+      }
+      if (SsaJitStats.ENABLED) {
+        SsaJitStats.COMPILE_NANOS.add(System.nanoTime() - start);
       }
       site.program = program;
     }
@@ -111,9 +135,13 @@ public final class SsaJit {
         return null;
       }
       final Span span = region.span;
-      return gas >= span.gas && height >= span.inputs && limit - height >= span.growth
-          ? region
-          : null;
+      if (gas >= span.gas && height >= span.inputs && limit - height >= span.growth) {
+        return region;
+      }
+      if (SsaJitStats.ENABLED) {
+        SsaJitStats.GUARD_REFUSED.increment();
+      }
+      return null;
     }
   }
 
@@ -141,6 +169,11 @@ public final class SsaJit {
       } catch (final Throwable failure) {
         throw new IllegalStateException("Unexpected checked exception in SSA region", failure);
       }
+      if (SsaJitStats.ENABLED) {
+        SsaJitStats.REGIONS_RUN.increment();
+        SsaJitStats.OPCODES_RUN.add(span.instructions);
+        SsaJitStats.GAS_RUN.add(span.gas);
+      }
       return span.end;
     }
 
@@ -154,7 +187,7 @@ public final class SsaJit {
     }
   }
 
-  record Span(int start, int end, int inputs, int growth, int gas) {}
+  record Span(int start, int end, int inputs, int growth, int gas, int instructions) {}
 
   // Only instructions with fixed gas and no effects beyond the stack are admitted. PUSH data
   // must be skipped even in unreachable code; JUMPDEST is always left to the interpreter.
@@ -194,7 +227,7 @@ public final class SsaJit {
         count++;
       }
       if (arithmetic && count >= MIN_INSTRUCTIONS) {
-        spans.add(new Span(start, pc, inputs, growth, gas));
+        spans.add(new Span(start, pc, inputs, growth, gas, count));
       }
       if (pc == start) {
         final int opcode = Byte.toUnsignedInt(bytes[pc]);
