@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Random;
+import java.util.concurrent.RejectedExecutionException;
 
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -48,6 +49,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 @ResourceLock(Resources.SYSTEM_PROPERTIES)
 class SsaJitTest {
   private static final String PROPERTY = "besu.evm.ssaJit";
+  private static final String ASYNC = "besu.evm.ssaJit.async";
   private static final String RETURN_WORD = "5f5260205ff3";
   private static final String EXPRESSION = "5f3560030260079003";
   private static final List<String> OPCODES =
@@ -68,14 +70,20 @@ class SsaJitTest {
 
   private static EVM evm(final boolean v2, final boolean jit) {
     final String previous = System.setProperty(PROPERTY, Boolean.toString(jit));
+    final String previousAsync = System.setProperty(ASYNC, "false");
     try {
       return MainnetEVMs.cancun(v2 ? TestEvmConfigurations.EVM_V2 : TestEvmConfigurations.EVM_V1);
     } finally {
-      if (previous == null) {
-        System.clearProperty(PROPERTY);
-      } else {
-        System.setProperty(PROPERTY, previous);
-      }
+      restore(PROPERTY, previous);
+      restore(ASYNC, previousAsync);
+    }
+  }
+
+  private static void restore(final String property, final String previous) {
+    if (previous == null) {
+      System.clearProperty(property);
+    } else {
+      System.setProperty(property, previous);
     }
   }
 
@@ -161,7 +169,7 @@ class SsaJitTest {
   void compilesAndInvokesActualJvmMethodWithRuntimeInput(final boolean v2) {
     final EVM evm = evm(v2, true);
     final Code code = new Code(Bytes.fromHexString(EXPRESSION + RETURN_WORD));
-    final SsaJit cache = new SsaJit();
+    final SsaJit cache = new SsaJit(Runnable::run);
     for (int i = 1; i < SsaJit.HOT_THRESHOLD; i++) {
       assertThat(cache.lookup(evm, code)).isNull();
     }
@@ -189,6 +197,44 @@ class SsaJitTest {
     if (v2) {
       frame.releaseStackV2();
     }
+  }
+
+  @Test
+  void interpretsUntilTheCompiledProgramIsInstalled() {
+    final EVM evm = evm(true, true);
+    final Code code = new Code(Bytes.fromHexString(EXPRESSION + RETURN_WORD));
+    final List<Runnable> queued = new ArrayList<>();
+    final SsaJit cache = new SsaJit(queued::add);
+    for (int i = 0; i < 2 * SsaJit.HOT_THRESHOLD; i++) {
+      assertThat(cache.lookup(evm, code)).isNull();
+    }
+    assertThat(queued).hasSize(1);
+    queued.getFirst().run();
+    assertThat(cache.lookup(evm, code)).isNotNull();
+  }
+
+  @Test
+  void retriesWhenTheCompileQueueIsFull() {
+    final EVM evm = evm(true, true);
+    final Code code = new Code(Bytes.fromHexString(EXPRESSION + RETURN_WORD));
+    final List<Runnable> accepted = new ArrayList<>();
+    final boolean[] full = {true};
+    final SsaJit cache =
+        new SsaJit(
+            task -> {
+              if (full[0]) {
+                throw new RejectedExecutionException();
+              }
+              accepted.add(task);
+            });
+    for (int i = 0; i < SsaJit.HOT_THRESHOLD; i++) {
+      assertThat(cache.lookup(evm, code)).isNull();
+    }
+    full[0] = false;
+    for (int i = 0; i < SsaJit.HOT_THRESHOLD; i++) {
+      assertThat(cache.lookup(evm, code)).isNull();
+    }
+    assertThat(accepted).hasSize(1);
   }
 
   @ParameterizedTest
@@ -318,7 +364,7 @@ class SsaJitTest {
   void respectsForkAndTruncatedPushBoundaries() {
     final EVM london = MainnetEVMs.london(EvmConfiguration.DEFAULT);
     for (final String hex : List.of("5f600101600201", "600160020161ff", "7f6001600201600301")) {
-      final SsaJit cache = new SsaJit();
+      final SsaJit cache = new SsaJit(Runnable::run);
       final Code code = new Code(Bytes.fromHexString(hex));
       for (int i = 0; i <= SsaJit.HOT_THRESHOLD; i++) {
         assertThat(cache.lookup(london, code)).isNull();

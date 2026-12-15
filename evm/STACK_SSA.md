@@ -14,13 +14,14 @@ production use.
 
 ## Execution path
 
-On the 32nd untraced visit to a code hash, Besu scans the code for straight-line
+On the 32nd untraced visit to a code hash (`-Dbesu.evm.ssaJit.threshold`), Besu
+queues the code for compilation on one background thread, and scans it for straight-line
 regions containing arithmetic. Each candidate is lifted to SSA with parameters
 for its live-in stack words. Its JVM method uses locals for SSA names, folds
 literal expressions and omits dead calculations. The JDK 25 class-file API
 defines a hidden class; HotSpot decides when to compile its methods to native
-code. The cache is local to each EVM and holds up to 256 code hashes. A code
-byte comparison guards reuse.
+code. The cache is local to each EVM and holds up to 4,096 code hashes
+(`-Dbesu.evm.ssaJit.contracts`). A code byte comparison guards reuse.
 
 - Both interpreter loops can execute regions. Supported instructions are
   complete `PUSH0`–`PUSH32`, `POP`, `DUP1`–`DUP16`, `SWAP1`–`SWAP16`,
@@ -33,9 +34,22 @@ byte comparison guards reuse.
 - The stack input count, peak growth and original gas cost are checked before
   entry. A failed guard falls back at the original PC so that the interpreter
   reports the exact exceptional halt. Tracing always uses the interpreter.
-- To bound compilation, code longer than 32 KiB is interpreted and at most
-  32 regions are compiled per contract. Compilation is synchronous on the
-  threshold visit. Failed compilation leaves the original interpreter in use.
+- Code longer than 32 KiB is interpreted, and at most 4,096 regions are
+  compiled per contract. A full compile queue drops the request and the code is
+  retried after another 32 visits. `-Dbesu.evm.ssaJit.async=false` compiles on
+  the calling thread. Failed compilation leaves the original interpreter in use.
+- `-Dbesu.evm.ssaJit.stats=true` turns on process-wide counters
+  (`SsaJitStats`): compilations, compile time, evictions, regions and opcodes
+  run, refused guards.
+
+## Results on mainnet blocks
+
+On 63 mainnet blocks replayed from their prestate, gas, receipts root, post
+state root and transaction outputs are identical with the JIT off and on. It is
+still slower than the interpreter: each region is one JVM method, and HotSpot
+compiles a method only after thousands of calls, so most regions run in the JVM
+bytecode interpreter. With the limits above, 27% of executed opcodes ran in
+regions and a block took 57 ms instead of 30 ms (EVM v2).
 
 ## Inspecting the graph
 

@@ -23,6 +23,11 @@ import java.lang.invoke.MethodHandle;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.github.benmanes.caffeine.cache.Cache;
@@ -38,22 +43,50 @@ public final class SsaJit {
   private static final Logger LOG = LoggerFactory.getLogger(SsaJit.class);
   static final int HOT_THRESHOLD = Integer.getInteger("besu.evm.ssaJit.threshold", 32);
   private static final int MAX_CODE_BYTES = 32_768;
-  private static final int MAX_REGIONS = 32;
+  private static final int MAX_CONTRACTS = Integer.getInteger("besu.evm.ssaJit.contracts", 4_096);
+  private static final int MAX_REGIONS = 4_096;
   private static final int MAX_INSTRUCTIONS = 64;
   private static final int MIN_INSTRUCTIONS = 5;
 
-  private final Cache<Hash, Site> sites =
-      SsaJitStats.ENABLED
-          ? Caffeine.newBuilder()
-              .maximumSize(256)
-              .<Hash, Site>removalListener(
-                  (hash, site, cause) -> {
-                    if (cause.wasEvicted()) {
-                      SsaJitStats.EVICTED.increment();
-                    }
-                  })
-              .build()
-          : Caffeine.newBuilder().maximumSize(256).build();
+  // One daemon thread compiles off the execution threads. A full queue drops the request.
+  private static final Executor BACKGROUND =
+      new ThreadPoolExecutor(
+          1,
+          1,
+          0L,
+          TimeUnit.MILLISECONDS,
+          new ArrayBlockingQueue<>(256),
+          Thread.ofPlatform().daemon().name("evm-ssa-jit").factory());
+
+  private final Cache<Hash, Site> sites = newCache();
+  private final Executor compiler;
+
+  /** Compile in the background, or on the calling thread with -Dbesu.evm.ssaJit.async=false. */
+  public SsaJit() {
+    this(
+        Boolean.parseBoolean(System.getProperty("besu.evm.ssaJit.async", "true"))
+            ? BACKGROUND
+            : Runnable::run);
+  }
+
+  SsaJit(final Executor compiler) {
+    this.compiler = compiler;
+  }
+
+  private static Cache<Hash, Site> newCache() {
+    final Caffeine<Object, Object> builder = Caffeine.newBuilder().maximumSize(MAX_CONTRACTS);
+    if (!SsaJitStats.ENABLED) {
+      return builder.build();
+    }
+    return builder
+        .<Hash, Site>removalListener(
+            (hash, site, cause) -> {
+              if (cause.wasEvicted()) {
+                SsaJitStats.EVICTED.increment();
+              }
+            })
+        .build();
+  }
 
   private static final class Site {
     final AtomicInteger visits = new AtomicInteger();
@@ -61,8 +94,8 @@ public final class SsaJit {
   }
 
   /**
-   * Look up compiled regions, compiling once on the threshold visit. Concurrent callers can
-   * continue interpreting while the class is being generated.
+   * Look up compiled regions, and request their compilation on the threshold visit. Callers keep
+   * interpreting until the program is installed.
    *
    * @param evm the owning EVM
    * @param code current frame's code
@@ -78,31 +111,42 @@ public final class SsaJit {
     final Site site = sites.get(code.getCodeHash(), ignored -> new Site());
     Program program = site.program;
     if (program == null && site.visits.incrementAndGet() == HOT_THRESHOLD) {
-      final long start = System.nanoTime();
       try {
-        final List<Span> spans = scan(code, evm);
-        program = spans.isEmpty() ? Program.EMPTY : RegionCompiler.compile(evm, code, spans);
-        if (SsaJitStats.ENABLED) {
-          (program == Program.EMPTY ? SsaJitStats.NO_REGION : SsaJitStats.COMPILED).increment();
-        }
-      } catch (final ReflectiveOperationException | RuntimeException | LinkageError failure) {
-        // No frame has been touched. Never retry an invocation after it has begun mutating a frame.
-        LOG.debug("SSA compilation failed; interpreting {}", code.getCodeHash(), failure);
-        program = Program.EMPTY;
-        if (SsaJitStats.ENABLED) {
-          SsaJitStats.FAILED.increment();
-        }
+        compiler.execute(() -> site.program = compile(evm, code));
+      } catch (final RejectedExecutionException full) {
+        // count the visits again, so that a later threshold visit retries
+        site.visits.set(0);
       }
-      if (SsaJitStats.ENABLED) {
-        SsaJitStats.COMPILE_NANOS.add(System.nanoTime() - start);
-      }
-      site.program = program;
+      program = site.program;
     }
     return program != null
             && program != Program.EMPTY
             && Arrays.equals(program.source, code.getBytes().toArrayUnsafe())
         ? program
         : null;
+  }
+
+  private static Program compile(final EVM evm, final Code code) {
+    final long start = System.nanoTime();
+    Program program;
+    try {
+      final List<Span> spans = scan(code, evm);
+      program = spans.isEmpty() ? Program.EMPTY : RegionCompiler.compile(evm, code, spans);
+      if (SsaJitStats.ENABLED) {
+        (program == Program.EMPTY ? SsaJitStats.NO_REGION : SsaJitStats.COMPILED).increment();
+      }
+    } catch (final ReflectiveOperationException | RuntimeException | LinkageError failure) {
+      // No frame has been touched. Never retry an invocation after it has begun mutating a frame.
+      LOG.debug("SSA compilation failed; interpreting {}", code.getCodeHash(), failure);
+      program = Program.EMPTY;
+      if (SsaJitStats.ENABLED) {
+        SsaJitStats.FAILED.increment();
+      }
+    }
+    if (SsaJitStats.ENABLED) {
+      SsaJitStats.COMPILE_NANOS.add(System.nanoTime() - start);
+    }
+    return program;
   }
 
   /** A jump table indexed by original bytecode PC. */
