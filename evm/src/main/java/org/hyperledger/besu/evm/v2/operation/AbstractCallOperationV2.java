@@ -372,7 +372,8 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
     if (!mayRunPrecompileInline()
         || !transferValue.isZero()
         || processor == null
-        || frame.isTracingEnabled()) {
+        || frame.isTracingEnabled()
+        || !gasCalculator().isPrecompile(to)) {
       return null;
     }
     return processor.getPrecompile(to);
