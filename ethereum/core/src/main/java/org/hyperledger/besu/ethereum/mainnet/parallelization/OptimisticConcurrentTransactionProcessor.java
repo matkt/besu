@@ -727,14 +727,10 @@ public class OptimisticConcurrentTransactionProcessor extends ParallelBlockTrans
               detachedCopyWithSigners(transaction),
               miningBeneficiary,
               new OperationTracer() {
+                // only the reward hook is needed, which runs even when tracing is off
                 @Override
-                public boolean tracesOperations() {
+                public boolean isEnabled() {
                   return false;
-                }
-
-                @Override
-                public boolean allowsJournal() {
-                  return true;
                 }
 
                 @Override
