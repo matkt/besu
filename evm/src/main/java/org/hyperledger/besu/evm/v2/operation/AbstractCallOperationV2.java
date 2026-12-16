@@ -37,6 +37,8 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.frame.MessageFrame.State;
 import org.hyperledger.besu.evm.frame.SoftFailureReason;
 import org.hyperledger.besu.evm.gascalculator.GasCalculator;
+import org.hyperledger.besu.evm.precompile.PrecompiledContract;
+import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.worldstate.CodeDelegationHelper;
 
 import java.util.Optional;
@@ -289,6 +291,11 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
 
     final Code code = getCode(evm, frame, contract);
 
+    final PrecompiledContract precompile = precompileToRunInline(frame, to, transferValue);
+    if (precompile != null) {
+      return runPrecompileInline(frame, precompile, inputData, recipientAddress, cost);
+    }
+
     // the callee reads its call data straight from this frame's memory, without copying it
     MessageFrame.childCallFrameV2(
             frame,
@@ -319,18 +326,7 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
   public void complete(final MessageFrame frame, final MessageFrame childFrame) {
     frame.setState(MessageFrame.State.CODE_EXECUTING);
 
-    final long outputOffset = outputDataOffset(frame);
-    final long outputSize = outputDataLength(frame);
-    final Bytes outputData = childFrame.getOutputData();
-
-    if (outputSize > outputData.size()) {
-      frame.expandMemory(outputOffset, outputSize);
-      frame.writeMemoryV2(outputOffset, outputData.size(), outputData);
-    } else if (outputSize > 0) {
-      frame.writeMemoryV2(outputOffset, outputSize, outputData);
-    }
-
-    frame.setReturnData(outputData);
+    writeOutput(frame, childFrame.getOutputData());
     if (!childFrame.getLogs().isEmpty()) {
       frame.addLogs(childFrame.getLogs());
     }
@@ -357,6 +353,79 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
 
     final int currentPC = frame.getPC();
     frame.setPC(currentPC + 1);
+  }
+
+  /**
+   * Returns whether this call may run a precompile in the calling frame, without a child frame,
+   * when it moves no value.
+   *
+   * @return {@code true} if it may
+   */
+  protected boolean mayRunPrecompileInline() {
+    return false;
+  }
+
+  private PrecompiledContract precompileToRunInline(
+      final MessageFrame frame, final Address to, final Wei transferValue) {
+    final MessageCallProcessor processor = frame.getMessageCallProcessor();
+    // a value transfer keeps its child frame, which moves the value and logs it
+    if (!mayRunPrecompileInline()
+        || !transferValue.isZero()
+        || processor == null
+        || frame.isTracingEnabled()) {
+      return null;
+    }
+    return processor.getPrecompile(to);
+  }
+
+  /** Runs a precompile the way its child frame would, without creating one. */
+  private OperationResult runPrecompileInline(
+      final MessageFrame frame,
+      final PrecompiledContract precompile,
+      final Bytes inputData,
+      final Address recipientAddress,
+      final long cost) {
+    final long childGas = gasAvailableForChildCall(frame);
+    final long gasRequirement = precompile.gasRequirement(inputData);
+    Bytes output = Bytes.EMPTY;
+    long gasLeft = 0L;
+    boolean success = false;
+    if (childGas >= gasRequirement) {
+      final Optional<Bytes> revertReason = frame.getRevertReason();
+      final PrecompiledContract.PrecompileContractResult result =
+          precompile.computePrecompile(inputData, frame);
+      // a revert reason the precompile sets belongs to its own frame
+      frame.setRevertReason(revertReason.orElse(null));
+      final State state = result.state();
+      if (state == State.COMPLETED_SUCCESS || state == State.REVERT) {
+        output = result.output();
+        gasLeft = childGas - (result.isRefundGas() ? 0L : gasRequirement);
+        success = state == State.COMPLETED_SUCCESS;
+      }
+    }
+    frame
+        .getMessageCallProcessor()
+        .touchPrecompileCallRecipient(frame.getWorldUpdater(), recipientAddress, success);
+    if (success) {
+      frame.settleStateGasOnChildSuccess();
+    }
+    writeOutput(frame, output);
+    // the interpreter charges cost on return, so give it back with the gas the precompile left
+    frame.incrementRemainingGas(cost + gasLeft);
+    popArgumentsAndPushResult(frame, success);
+    return new OperationResult(cost, null, 1);
+  }
+
+  private void writeOutput(final MessageFrame frame, final Bytes outputData) {
+    final long outputOffset = outputDataOffset(frame);
+    final long outputSize = outputDataLength(frame);
+    if (outputSize > outputData.size()) {
+      frame.expandMemory(outputOffset, outputSize);
+      frame.writeMemoryV2(outputOffset, outputData.size(), outputData);
+    } else if (outputSize > 0) {
+      frame.writeMemoryV2(outputOffset, outputSize, outputData);
+    }
+    frame.setReturnData(outputData);
   }
 
   private void popArgumentsAndPushResult(final MessageFrame frame, final boolean success) {

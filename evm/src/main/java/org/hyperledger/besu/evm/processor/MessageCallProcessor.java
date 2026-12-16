@@ -18,6 +18,7 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.EVM;
 import org.hyperledger.besu.evm.ModificationNotAllowedException;
+import org.hyperledger.besu.evm.account.Account;
 import org.hyperledger.besu.evm.account.MutableAccount;
 import org.hyperledger.besu.evm.frame.Eip7928AccessList;
 import org.hyperledger.besu.evm.frame.ExceptionalHaltReason;
@@ -25,6 +26,7 @@ import org.hyperledger.besu.evm.frame.MessageFrame;
 import org.hyperledger.besu.evm.log.TransferLogEmitter;
 import org.hyperledger.besu.evm.precompile.PrecompileContractRegistry;
 import org.hyperledger.besu.evm.precompile.PrecompiledContract;
+import org.hyperledger.besu.evm.worldstate.WorldUpdater;
 
 import java.util.Collections;
 import java.util.Objects;
@@ -114,6 +116,8 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
     LOG.trace("Executing message-call");
     try {
       transferValue(frame);
+      // lets call operations of this transaction run a precompile without a child frame
+      frame.setMessageCallProcessor(this);
 
       // Check first if the message call is to a pre-compile contract
       final PrecompiledContract precompile = precompiles.get(frame.getContractAddress());
@@ -219,6 +223,36 @@ public class MessageCallProcessor extends AbstractMessageProcessor {
     }
     if (frame.isTracingEnabled()) {
       frame.getOperationTracer().tracePrecompileCall(frame, gasRequirement, output);
+    }
+  }
+
+  /**
+   * Returns the precompile at an address.
+   *
+   * @param address the address
+   * @return the precompile, or {@code null} if there is none at this address
+   */
+  public PrecompiledContract getPrecompile(final Address address) {
+    return precompiles.get(address);
+  }
+
+  /**
+   * Leaves the recipient of a precompile call run without a child frame as that frame would:
+   * created when the call succeeds, deleted when it fails if it is empty and must be deleted then.
+   *
+   * @param worldUpdater the updater of the calling frame
+   * @param address the recipient address
+   * @param success whether the call succeeded
+   */
+  public void touchPrecompileCallRecipient(
+      final WorldUpdater worldUpdater, final Address address, final boolean success) {
+    if (success) {
+      worldUpdater.getOrCreate(address);
+    } else if (forceDeleteAccountsWhenEmpty.contains(address)) {
+      final Account account = worldUpdater.get(address);
+      if (account == null || account.isEmpty()) {
+        worldUpdater.deleteAccount(address);
+      }
     }
   }
 

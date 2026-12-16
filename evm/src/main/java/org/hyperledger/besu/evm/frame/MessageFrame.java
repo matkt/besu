@@ -31,6 +31,7 @@ import org.hyperledger.besu.evm.internal.OperandStack;
 import org.hyperledger.besu.evm.internal.StorageEntry;
 import org.hyperledger.besu.evm.internal.UnderflowException;
 import org.hyperledger.besu.evm.operation.Operation;
+import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 import org.hyperledger.besu.evm.v2.operation.StackUtil;
 import org.hyperledger.besu.evm.worldstate.WorldUpdater;
@@ -1687,6 +1688,24 @@ public class MessageFrame {
    */
   public Deque<MessageFrame> getMessageFrameStack() {
     return txContext.messageFrameStack();
+  }
+
+  /**
+   * Returns the processor running this transaction's message calls.
+   *
+   * @return the processor, or {@code null} until a message call starts
+   */
+  public MessageCallProcessor getMessageCallProcessor() {
+    return txContext.messageCallProcessor();
+  }
+
+  /**
+   * Sets the processor running this transaction's message calls.
+   *
+   * @param messageCallProcessor the processor
+   */
+  public void setMessageCallProcessor(final MessageCallProcessor messageCallProcessor) {
+    txContext.messageCallProcessor(messageCallProcessor);
   }
 
   /**

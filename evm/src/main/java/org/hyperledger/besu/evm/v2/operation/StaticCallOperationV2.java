@@ -88,4 +88,9 @@ public class StaticCallOperationV2 extends AbstractCallOperationV2 {
   protected boolean isStatic(final MessageFrame frame) {
     return true;
   }
+
+  @Override
+  protected boolean mayRunPrecompileInline() {
+    return true;
+  }
 }

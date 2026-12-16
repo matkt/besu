@@ -100,4 +100,9 @@ public class CallOperationV2 extends AbstractCallOperationV2 {
     }
     return super.execute(frame, evm);
   }
+
+  @Override
+  protected boolean mayRunPrecompileInline() {
+    return true;
+  }
 }

@@ -22,6 +22,7 @@ import org.hyperledger.besu.datatypes.VersionedHash;
 import org.hyperledger.besu.datatypes.Wei;
 import org.hyperledger.besu.evm.blockhash.BlockHashLookup;
 import org.hyperledger.besu.evm.internal.AddressStorageSlotKey;
+import org.hyperledger.besu.evm.processor.MessageCallProcessor;
 import org.hyperledger.besu.evm.tracing.OperationTracer;
 
 import java.util.ArrayDeque;
@@ -63,6 +64,7 @@ public class TxContext {
   private final boolean isTracingEnabled;
   private final boolean isExtendedTracingEnabled;
   private final boolean traceOperations;
+  private MessageCallProcessor messageCallProcessor;
 
   TxContext(
       final BlockHashLookup blockHashLookup,
@@ -325,6 +327,24 @@ public class TxContext {
    */
   public UndoScalar<Long> stateGasReservoir() {
     return stateGasReservoir;
+  }
+
+  /**
+   * Returns the processor running this transaction's message calls.
+   *
+   * @return the processor, or {@code null} until a message call starts
+   */
+  public MessageCallProcessor messageCallProcessor() {
+    return messageCallProcessor;
+  }
+
+  /**
+   * Sets the processor running this transaction's message calls.
+   *
+   * @param messageCallProcessor the processor
+   */
+  public void messageCallProcessor(final MessageCallProcessor messageCallProcessor) {
+    this.messageCallProcessor = messageCallProcessor;
   }
 
   /**
