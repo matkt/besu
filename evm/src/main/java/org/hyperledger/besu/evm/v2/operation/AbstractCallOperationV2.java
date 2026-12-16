@@ -291,7 +291,7 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
 
     final Code code = getCode(evm, frame, contract);
 
-    final PrecompiledContract precompile = precompileToRunInline(frame, to, transferValue);
+    final PrecompiledContract precompile = precompileToRunInline(frame, to, transferValue, code);
     if (precompile != null) {
       return runPrecompileInline(frame, precompile, inputData, recipientAddress, cost);
     }
@@ -366,11 +366,15 @@ public abstract class AbstractCallOperationV2 extends AbstractOperationV2 {
   }
 
   private PrecompiledContract precompileToRunInline(
-      final MessageFrame frame, final Address to, final Wei transferValue) {
+      final MessageFrame frame, final Address to, final Wei transferValue, final Code code) {
+    // a precompile has no code, so a call to a contract stops here
+    if (code.getSize() != 0) {
+      return null;
+    }
     final MessageCallProcessor processor = frame.getMessageCallProcessor();
     // a value transfer keeps its child frame, which moves the value and logs it
-    if (!mayRunPrecompileInline()
-        || !transferValue.isZero()
+    if (!transferValue.isZero()
+        || !mayRunPrecompileInline()
         || processor == null
         || frame.isTracingEnabled()
         || !gasCalculator().isPrecompile(to)) {
